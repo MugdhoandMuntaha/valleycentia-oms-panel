@@ -1,0 +1,16 @@
+{
+  "data": {
+    "data": [
+      {
+        "area_id": 101,
+        "area_name": "Gulshan-1",
+        "zone_id": 1
+      },
+      {
+        "area_id": 102,
+        "area_name": "Gulshan-2",
+        "zone_id": 1
+      }
+    ]
+  }
+}

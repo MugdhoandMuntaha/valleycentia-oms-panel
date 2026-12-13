@@ -1,0 +1,10 @@
+{
+  "type": "success",
+  "message": "Order created successfully",
+  "data": {
+    "consignment_id": "PA-SANDBOX-789456",
+    "merchant_order_id": "VC-TEST-001",
+    "order_status": "Pickup_Requested",
+    "delivery_fee": 60
+  }
+}

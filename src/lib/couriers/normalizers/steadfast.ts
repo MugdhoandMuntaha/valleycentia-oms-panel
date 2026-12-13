@@ -1,0 +1,36 @@
+import type { NormalizedCourierStatus } from './types';
+
+/**
+ * Pure status normalizer for Steadfast Courier.
+ * Maps Steadfast API statuses to ValleyCentia internal vocabulary.
+ */
+export function normalizeSteadfastStatus(raw: string): NormalizedCourierStatus {
+    const s = (raw || '').toLowerCase().trim().replace(/[- ]/g, '_');
+
+    if (s.includes('delivered') && !s.includes('partial') && !s.includes('return')) {
+        return { rawStatus: raw, internalCourierStatus: 'delivered', suggestedOrderStatus: 'delivered' };
+    }
+    if (s.includes('partial')) {
+        return { rawStatus: raw, internalCourierStatus: 'partial_delivered', suggestedOrderStatus: 'partial_delivered' };
+    }
+    if (s === 'return_received' || s === 'returned') {
+        return { rawStatus: raw, internalCourierStatus: 'return_received', suggestedOrderStatus: 'return_received' };
+    }
+    if (s.includes('lost') || s.includes('missing')) {
+        return { rawStatus: raw, internalCourierStatus: 'return_missing', suggestedOrderStatus: 'return_missing' };
+    }
+    if (s.includes('return')) {
+        return { rawStatus: raw, internalCourierStatus: 'returning', suggestedOrderStatus: 'returning' };
+    }
+    if (s.includes('hold')) {
+        return { rawStatus: raw, internalCourierStatus: 'courier_hold', suggestedOrderStatus: 'courier_hold' };
+    }
+    if (s.includes('cancelled')) {
+        return { rawStatus: raw, internalCourierStatus: 'cancelled', suggestedOrderStatus: 'cancelled' };
+    }
+    if (s.includes('transit') || s.includes('picked') || s.includes('dispatched') || s.includes('out_for_delivery')) {
+        return { rawStatus: raw, internalCourierStatus: 'in_transit', suggestedOrderStatus: 'in_transit' };
+    }
+
+    return { rawStatus: raw, internalCourierStatus: 'pending', suggestedOrderStatus: 'shipped' };
+}

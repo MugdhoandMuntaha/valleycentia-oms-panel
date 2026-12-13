@@ -1,0 +1,9 @@
+{
+  "type": "success",
+  "data": {
+    "consignment_id": "PA-SANDBOX-789456",
+    "order_status": "In_Transit",
+    "delivery_fee": 60,
+    "updated_at": "2026-11-18T16:00:00Z"
+  }
+}

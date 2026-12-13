@@ -1,0 +1,21 @@
+{
+  "data": {
+    "data": [
+      {
+        "zone_id": 1,
+        "zone_name": "Gulshan",
+        "city_id": 1
+      },
+      {
+        "zone_id": 2,
+        "zone_name": "Banani",
+        "city_id": 1
+      },
+      {
+        "zone_id": 3,
+        "zone_name": "Dhanmondi",
+        "city_id": 1
+      }
+    ]
+  }
+}
