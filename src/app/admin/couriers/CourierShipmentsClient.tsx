@@ -34,6 +34,7 @@ import {
     fetchLiveCourierRawResponse,
     testCourierEndpointPing,
 } from '@/lib/db/omsQueries';
+import { PathaoOrdersInsightCard } from '@/components/admin/PathaoOrdersInsightCard';
 
 interface CourierShipmentsClientProps {
     initialData: GetCourierShipmentsResult;
@@ -536,6 +537,9 @@ export default function CourierShipmentsClient({ initialData, initialParams }: C
                     )}
                 </div>
             )}
+
+            {/* REAL-TIME PATHAO ORDERS INSIGHT DASHBOARD */}
+            <PathaoOrdersInsightCard onSyncedUpdates={() => startTransition(() => router.refresh())} />
 
             {/* METRICS CARDS */}
             <div style={{
