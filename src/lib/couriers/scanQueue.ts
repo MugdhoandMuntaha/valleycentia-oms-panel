@@ -151,3 +151,56 @@ export function filterProcessingQueue(
     const scanned = filtered.filter((item) => Boolean(item.scanned));
     return [...unscanned, ...scanned];
 }
+
+export interface LiveScannedHandoverOrder {
+    order: MarkScannedOrderInput & { total: number; status: string };
+    scannedAtIso: string;
+    courier: string;
+    source: 'mobile' | 'web';
+}
+
+export function reconcileLiveProcessingQueue(
+    currentProcessing: ProcessingScanOrderItem[],
+    freshDbProcessing: ProcessingScanOrderItem[],
+    liveScanned: LiveScannedHandoverOrder[],
+    formatTime: (iso: string) => string
+): ProcessingScanOrderItem[] {
+    let next = [...currentProcessing];
+
+    for (const entry of liveScanned) {
+        next = markProcessingOrderScanned(
+            next,
+            entry.order,
+            formatTime(entry.scannedAtIso)
+        );
+    }
+
+    return mergeRefreshedProcessingOrders(next, freshDbProcessing);
+}
+
+export function reconcileLiveHandoverBatch<T extends { order: { id: string } }>(
+    currentBatch: T[],
+    liveScanned: LiveScannedHandoverOrder[],
+    dismissedIds: Set<string>,
+    toBatchItem: (entry: LiveScannedHandoverOrder) => T
+): { batch: T[]; newlyAdded: LiveScannedHandoverOrder[] } {
+    const existingIds = new Set(currentBatch.map((item) => item.order.id));
+    const newlyAdded: LiveScannedHandoverOrder[] = [];
+
+    for (const entry of liveScanned) {
+        const id = entry.order.id;
+        if (!id || existingIds.has(id) || dismissedIds.has(id)) continue;
+        existingIds.add(id);
+        newlyAdded.push(entry);
+    }
+
+    if (newlyAdded.length === 0) {
+        return { batch: currentBatch, newlyAdded: [] };
+    }
+
+    const mapped = newlyAdded.map(toBatchItem);
+    return {
+        batch: [...mapped, ...currentBatch],
+        newlyAdded,
+    };
+}

@@ -16,6 +16,9 @@ import {
     markProcessingOrderScanned,
     mergeRefreshedProcessingOrders,
     filterProcessingQueue,
+    LiveScannedHandoverOrder,
+    reconcileLiveProcessingQueue,
+    reconcileLiveHandoverBatch,
 } from '@/lib/couriers/scanQueue';
 
 interface ParcelScanClientProps {
@@ -23,11 +26,28 @@ interface ParcelScanClientProps {
     initialProcessingOrders?: ProcessingScanOrderItem[];
 }
 
+type ScannedBatchOrder = {
+    id: string;
+    order_number: string;
+    status: string;
+    total: number;
+    shipping_name?: string | null;
+    shipping_phone?: string | null;
+    shipping_city?: string | null;
+    shipping_address_line_1?: string | null;
+    tracking_number?: string | null;
+    courier?: {
+        provider?: string | null;
+        consignmentId?: string | null;
+    } | null;
+};
+
 interface ScannedHandoverItem {
-    order: AdminOrderListItem;
+    order: ScannedBatchOrder;
     scannedAt: string;
     courier: string;
     alreadyShipped?: boolean;
+    source?: 'mobile' | 'web';
 }
 
 export default function ParcelScanClient({
@@ -51,6 +71,13 @@ export default function ParcelScanClient({
     const [queueSearch, setQueueSearch] = useState('');
     const [refreshingQueue, setRefreshingQueue] = useState(false);
     const [handoverBatch, setHandoverBatch] = useState<ScannedHandoverItem[]>([]);
+    const [liveSyncActive, setLiveSyncActive] = useState(true);
+    const [lastLiveSyncAt, setLastLiveSyncAt] = useState<string | null>(null);
+
+    const handoverBatchRef = useRef<ScannedHandoverItem[]>([]);
+    const dismissedBatchIdsRef = useRef<Set<string>>(new Set());
+    const liveSyncInFlightRef = useRef(false);
+    const hasHydratedLiveRef = useRef(false);
 
     // Returns intake state
     const [expectedReturns, setExpectedReturns] = useState<ExpectedReturnItem[]>(initialExpectedReturns);
@@ -115,6 +142,102 @@ export default function ParcelScanClient({
         }
     }, [soundEnabled]);
 
+    useEffect(() => {
+        handoverBatchRef.current = handoverBatch;
+    }, [handoverBatch]);
+
+    const syncLiveScannerState = useCallback(async () => {
+        if (liveSyncInFlightRef.current) return;
+        liveSyncInFlightRef.current = true;
+        try {
+            const res = await fetch('/api/admin/orders/scan/live', {
+                cache: 'no-store',
+            });
+            if (!res.ok) {
+                setLiveSyncActive(false);
+                return;
+            }
+            const data = await res.json();
+            if (!data?.success) return;
+
+            const freshProcessing: ProcessingScanOrderItem[] = Array.isArray(data.processingOrders)
+                ? data.processingOrders
+                : [];
+            const liveScanned: LiveScannedHandoverOrder[] = Array.isArray(data.scannedOrders)
+                ? data.scannedOrders
+                : [];
+
+            setProcessingOrders(prev =>
+                reconcileLiveProcessingQueue(
+                    prev,
+                    freshProcessing,
+                    liveScanned,
+                    (iso) => new Date(iso).toLocaleTimeString()
+                )
+            );
+
+            const { batch: nextBatch, newlyAdded } = reconcileLiveHandoverBatch(
+                handoverBatchRef.current,
+                liveScanned,
+                dismissedBatchIdsRef.current,
+                (entry) => ({
+                    order: entry.order,
+                    scannedAt: new Date(entry.scannedAtIso).toLocaleTimeString(),
+                    courier: entry.courier || 'pathao',
+                    source: entry.source,
+                })
+            );
+
+            if (newlyAdded.length > 0) {
+                handoverBatchRef.current = nextBatch;
+                setHandoverBatch(nextBatch);
+                if (hasHydratedLiveRef.current) {
+                    const first = newlyAdded[0];
+                    playChime('success');
+                    setLastScanMessage({
+                        type: 'success',
+                        text:
+                            newlyAdded.length === 1
+                                ? `✓ Live ${first.source === 'mobile' ? 'Mobile ' : ''}Scan: Order #${first.order.order_number} marked Shipped (${first.courier.toUpperCase()})`
+                                : `✓ Live Sync: ${newlyAdded.length} new orders marked Shipped (latest #${first.order.order_number})`,
+                    });
+                }
+            }
+
+            hasHydratedLiveRef.current = true;
+            setLiveSyncActive(true);
+            setLastLiveSyncAt(new Date().toLocaleTimeString());
+        } catch {
+            setLiveSyncActive(false);
+        } finally {
+            liveSyncInFlightRef.current = false;
+        }
+    }, [playChime]);
+
+    // Poll every 2 seconds while in Handover mode so Flutter mobile scans reflect in real time
+    useEffect(() => {
+        if (mode !== 'handover') return;
+
+        void syncLiveScannerState();
+        const interval = setInterval(() => {
+            if (typeof document === 'undefined' || !document.hidden) {
+                void syncLiveScannerState();
+            }
+        }, 2000);
+
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === 'visible') {
+                void syncLiveScannerState();
+            }
+        };
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+
+        return () => {
+            clearInterval(interval);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+        };
+    }, [mode, syncLiveScannerState]);
+
     // Keep input focused at all times for handheld barcode scanners
     useEffect(() => {
         inputRef.current?.focus();
@@ -176,6 +299,7 @@ export default function ParcelScanClient({
                 } else if (handoverRes.alreadyShipped) {
                     const scannedAt = new Date().toLocaleTimeString();
                     const resolvedOrder = handoverRes.order || foundOrder;
+                    dismissedBatchIdsRef.current.delete(resolvedOrder.id);
                     playChime('warning');
                     setLastScanMessage({
                         type: 'warning',
@@ -188,12 +312,14 @@ export default function ParcelScanClient({
                             order: resolvedOrder,
                             scannedAt,
                             courier: effectiveCourier,
-                            alreadyShipped: true
+                            alreadyShipped: true,
+                            source: 'web',
                         }, ...prev]);
                     }
                 } else {
                     const scannedAt = new Date().toLocaleTimeString();
                     const resolvedOrder = handoverRes.order || foundOrder;
+                    dismissedBatchIdsRef.current.delete(resolvedOrder.id);
                     playChime('success');
                     setLastScanMessage({
                         type: 'success',
@@ -204,6 +330,7 @@ export default function ParcelScanClient({
                         order: resolvedOrder,
                         scannedAt,
                         courier: effectiveCourier,
+                        source: 'web',
                     }, ...prev.filter(i => i.order.id !== foundOrder.id)]);
                 }
             } else {
@@ -324,6 +451,32 @@ export default function ParcelScanClient({
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <div
+                        style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            padding: '6px 12px',
+                            borderRadius: 'var(--radius-md)',
+                            background: liveSyncActive ? 'rgba(34, 197, 94, 0.12)' : 'var(--color-bg-secondary)',
+                            border: `1px solid ${liveSyncActive ? 'rgba(34, 197, 94, 0.35)' : 'var(--color-border)'}`,
+                            color: liveSyncActive ? '#22c55e' : 'var(--color-text-muted)',
+                            fontSize: 12,
+                            fontWeight: 700,
+                        }}
+                        title={lastLiveSyncAt ? `Last synced at ${lastLiveSyncAt}` : 'Syncing every 2s'}
+                    >
+                        <span
+                            style={{
+                                width: 8,
+                                height: 8,
+                                borderRadius: '50%',
+                                background: liveSyncActive ? '#22c55e' : '#9ca3af',
+                                display: 'inline-block',
+                            }}
+                        />
+                        <span>Live Mobile Sync</span>
+                    </div>
                     <button
                         onClick={() => setSoundEnabled(v => !v)}
                         style={{
@@ -553,12 +706,14 @@ export default function ParcelScanClient({
                                             ? `⚠️ Linked ${unmatchedConsignmentCode} to Order #${updatedOrder.order_number} (already shipped).`
                                             : `✓ Linked POS/Consignment ${unmatchedConsignmentCode} & marked Order #${updatedOrder.order_number} as Shipped (${effectiveCourier.toUpperCase()}).`,
                                     });
+                                    dismissedBatchIdsRef.current.delete(updatedOrder.id);
                                     setProcessingOrders(prev => markProcessingOrderScanned(prev, updatedOrder, scannedAt));
                                     setHandoverBatch(prev => [{
                                         order: updatedOrder,
                                         scannedAt,
                                         courier: effectiveCourier,
                                         alreadyShipped: res.alreadyShipped,
+                                        source: 'web',
                                     }, ...prev.filter(i => i.order.id !== updatedOrder.id)]);
                                     setUnmatchedConsignmentCode(null);
                                     setLinkOrderNumberInput('');
@@ -689,7 +844,10 @@ export default function ParcelScanClient({
                                 {handoverBatch.length > 0 && (
                                     <>
                                         <button
-                                            onClick={() => setHandoverBatch([])}
+                                            onClick={() => {
+                                                handoverBatch.forEach(item => dismissedBatchIdsRef.current.add(item.order.id));
+                                                setHandoverBatch([]);
+                                            }}
                                             style={{
                                                 padding: '8px 14px', borderRadius: 'var(--radius-md)',
                                                 background: 'transparent', border: '1px solid var(--color-border)',
@@ -1008,6 +1166,11 @@ export default function ParcelScanClient({
                                                         <Link href={`/admin/orders/${item.order.id}`} style={{ fontWeight: 800, color: 'var(--color-text-primary)', textDecoration: 'none' }}>
                                                             #{item.order.order_number}
                                                         </Link>
+                                                        {item.source === 'mobile' && (
+                                                            <span style={{ display: 'inline-block', marginLeft: 6, fontSize: 9, padding: '1px 5px', borderRadius: 4, background: 'rgba(34, 197, 94, 0.16)', color: '#22c55e', fontWeight: 800 }}>
+                                                                MOBILE
+                                                            </span>
+                                                        )}
                                                         {item.alreadyShipped && (
                                                             <span style={{ display: 'block', marginTop: 2, width: 'fit-content', fontSize: 9, padding: '1px 5px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.2)', color: '#f59e0b', fontWeight: 700 }}>
                                                                 PRIOR SCAN
@@ -1031,7 +1194,10 @@ export default function ParcelScanClient({
                                                     </td>
                                                     <td style={{ padding: '9px 10px', textAlign: 'center' }}>
                                                         <button
-                                                            onClick={() => setHandoverBatch(prev => prev.filter((_, i) => i !== idx))}
+                                                            onClick={() => {
+                                                                dismissedBatchIdsRef.current.add(item.order.id);
+                                                                setHandoverBatch(prev => prev.filter((_, i) => i !== idx));
+                                                            }}
                                                             style={{ background: 'none', border: 'none', color: 'var(--color-text-muted)', cursor: 'pointer', padding: 4 }}
                                                             title="Remove from batch"
                                                         >

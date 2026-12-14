@@ -11,6 +11,8 @@ import {
     markProcessingOrderScanned,
     mergeRefreshedProcessingOrders,
     filterProcessingQueue,
+    reconcileLiveProcessingQueue,
+    reconcileLiveHandoverBatch,
 } from '../src/lib/couriers/scanQueue.ts';
 
 /**
@@ -417,5 +419,133 @@ test('Parcel QR Scanning, Courier Handover & Return Intake', async (t) => {
             assert.match(pageSrc, /value=\{order\.order_number\}/);
             assert.match(pageSrc, /value=\{order\.courier\.consignmentId\}/);
         }
+    });
+
+    await t.test('Live mobile sync reconciles processing queue and handover batch in real time', () => {
+        const liveApiRoute = fs.readFileSync(
+            path.join(process.cwd(), 'src/app/api/admin/orders/scan/live/route.ts'),
+            'utf8'
+        );
+        const scanClient = fs.readFileSync(
+            path.join(process.cwd(), 'src/app/admin/orders/scan/ParcelScanClient.tsx'),
+            'utf8'
+        );
+
+        assert.match(liveApiRoute, /getAuthorizedAdminOrNull/);
+        assert.match(liveApiRoute, /scannedOrders/);
+        assert.match(scanClient, /\/api\/admin\/orders\/scan\/live/);
+        assert.match(scanClient, /Live Mobile Sync/);
+
+        const processingDbBefore = [
+            {
+                id: 'o1',
+                orderNumber: 'VC-2911-713859',
+                customerName: 'Nafis',
+                customerPhone: '01711000001',
+                destination: 'Dhaka',
+                courierProvider: 'pathao',
+                consignmentId: '3BKJOMI5',
+                trackingNumber: null,
+                totalAmount: 1999,
+                itemCount: 2,
+                updatedAt: '2026-12-14T10:00:00.000Z',
+                scanned: false,
+            },
+            {
+                id: 'o2',
+                orderNumber: 'VC-2911-713860',
+                customerName: 'Muntaha',
+                customerPhone: '01811000002',
+                destination: 'Sylhet',
+                courierProvider: 'pathao',
+                consignmentId: '1VHUWDBK',
+                trackingNumber: null,
+                totalAmount: 1450,
+                itemCount: 1,
+                updatedAt: '2026-12-14T10:05:00.000Z',
+                scanned: false,
+            },
+        ];
+
+        // Mobile app scans o1 -> moved to shipped in DB; processingDbAfter only contains o2
+        const liveScanned = [
+            {
+                order: {
+                    id: 'o1',
+                    order_number: 'VC-2911-713859',
+                    status: 'shipped',
+                    total: 1999,
+                    items_count: 2,
+                    shipping_name: 'Nafis',
+                    shipping_phone: '01711000001',
+                    shipping_city: 'Dhaka',
+                    courier: { provider: 'pathao', consignmentId: '3BKJOMI5' },
+                },
+                scannedAtIso: '2026-12-14T19:10:00.000Z',
+                courier: 'pathao',
+                source: 'mobile',
+            },
+        ];
+
+        const reconciledQueue = reconcileLiveProcessingQueue(
+            processingDbBefore,
+            [processingDbBefore[1]],
+            liveScanned,
+            () => '01:10:00 AM'
+        );
+        assert.deepEqual(computeProcessingScanProgress(reconciledQueue), {
+            total: 2,
+            scanned: 1,
+            left: 1,
+            percent: 50,
+        });
+        assert.equal(reconciledQueue.find((i) => i.id === 'o1')?.scanned, true);
+        assert.equal(reconciledQueue.find((i) => i.id === 'o2')?.scanned, false);
+
+        const dismissed = new Set();
+        const firstSync = reconcileLiveHandoverBatch(
+            [],
+            liveScanned,
+            dismissed,
+            (entry) => ({
+                order: entry.order,
+                scannedAt: '01:10:00 AM',
+                courier: entry.courier,
+                source: entry.source,
+            })
+        );
+        assert.equal(firstSync.batch.length, 1);
+        assert.equal(firstSync.newlyAdded.length, 1);
+        assert.equal(firstSync.batch[0].source, 'mobile');
+
+        // Polling again does not duplicate or re-trigger newlyAdded
+        const secondSync = reconcileLiveHandoverBatch(
+            firstSync.batch,
+            liveScanned,
+            dismissed,
+            (entry) => ({
+                order: entry.order,
+                scannedAt: '01:10:00 AM',
+                courier: entry.courier,
+                source: entry.source,
+            })
+        );
+        assert.equal(secondSync.batch.length, 1);
+        assert.equal(secondSync.newlyAdded.length, 0);
+
+        // Dismissed ID stays dismissed on subsequent polls
+        dismissed.add('o1');
+        const afterClear = reconcileLiveHandoverBatch(
+            [],
+            liveScanned,
+            dismissed,
+            (entry) => ({
+                order: entry.order,
+                scannedAt: '01:10:00 AM',
+                courier: entry.courier,
+                source: entry.source,
+            })
+        );
+        assert.equal(afterClear.batch.length, 0);
     });
 });
