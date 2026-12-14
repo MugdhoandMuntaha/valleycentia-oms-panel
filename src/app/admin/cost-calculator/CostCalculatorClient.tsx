@@ -1124,15 +1124,15 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                     <div style={{
                         marginTop: 12,
                         padding: '10px 14px',
-                        background: '#070708',
+                        background: 'var(--color-bg-tertiary)',
                         borderRadius: 8,
                         border: '1px solid var(--color-border)',
                     }}>
-                        <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--color-accent)', textTransform: 'uppercase', marginBottom: 8 }}>
+                        <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--color-text-accent)', textTransform: 'uppercase', marginBottom: 8 }}>
                             Dispatch Points Volume & EBITDA Breakdown
                         </div>
                         <div style={{ overflowX: 'auto' }}>
-                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11, textAlign: 'left' }}>
+                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11, textAlign: 'left', color: 'var(--color-text-secondary)' }}>
                                 <thead>
                                     <tr style={{ borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
                                         <th style={{ padding: '6px 8px' }}>DISPATCH POINT</th>
@@ -1157,7 +1157,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                                 padding: '6px 8px',
                                                 textAlign: 'right',
                                                 fontWeight: 700,
-                                                color: pt.ebitdaContribution >= 0 ? '#22c55e' : '#ef4444',
+                                                color: pt.ebitdaContribution >= 0 ? 'var(--color-success-text)' : 'var(--color-danger-text)',
                                             }}>
                                                 {formatMoney(pt.ebitdaContribution)}
                                             </td>

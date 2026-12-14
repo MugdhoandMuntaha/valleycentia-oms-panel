@@ -129,9 +129,14 @@ describe('OMS Panel Theme Architecture', () => {
         for (const rel of filesToCheck) {
             const content = readSrc(rel);
             assert.equal(content.includes("background: '#18181b', color: '#f4f4f5'"), false, `${rel} has dark-hardcoded <option>`);
+            assert.equal(content.includes("background: '#070708'"), false, `${rel} has dark-hardcoded container #070708`);
+            assert.equal(content.includes("background: '#050505'"), false, `${rel} has dark-hardcoded container #050505`);
             assert.equal(content.includes("color: '#fbbf24'"), false, `${rel} has low-contrast #fbbf24`);
             assert.equal(content.includes("color: '#facc15'"), false, `${rel} has low-contrast #facc15`);
         }
+
+        const courierShipments = readSrc('app/admin/couriers/CourierShipmentsClient.tsx');
+        assert.equal(courierShipments.includes("color: '#86efac'"), false, 'CourierShipmentsClient.tsx must not hardcode light-green #86efac text on theme panels');
 
         const notifications = readSrc('app/admin/settings/notifications/page.tsx');
         assert.equal(notifications.includes("color: '#ffffff'"), false, 'notifications/page.tsx must not hardcode white text on theme inputs');

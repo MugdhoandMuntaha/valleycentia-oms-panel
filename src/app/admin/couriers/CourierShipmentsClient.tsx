@@ -496,7 +496,7 @@ export default function CourierShipmentsClient({ initialData, initialParams }: C
                         <div style={{
                             marginTop: 12,
                             padding: 12,
-                            background: '#050505',
+                            background: 'var(--color-bg-tertiary)',
                             border: '1px solid var(--color-border)',
                             borderRadius: 8,
                             fontFamily: 'monospace',
@@ -530,7 +530,7 @@ export default function CourierShipmentsClient({ initialData, initialParams }: C
                                     <span>{copiedRaw ? 'Copied' : 'Copy'}</span>
                                 </button>
                             </div>
-                            <pre style={{ margin: 0, maxHeight: 180, overflow: 'auto', color: '#86efac' }}>
+                            <pre style={{ margin: 0, maxHeight: 180, overflow: 'auto', color: 'var(--color-text-primary)' }}>
                                 {JSON.stringify(diagResult.rawResponse, null, 2)}
                             </pre>
                         </div>
@@ -1329,12 +1329,12 @@ export default function CourierShipmentsClient({ initialData, initialParams }: C
                                     <pre style={{
                                         margin: 0,
                                         padding: 12,
-                                        background: '#050505',
+                                        background: 'var(--color-bg-tertiary)',
                                         border: '1px solid var(--color-border)',
                                         borderRadius: 6,
                                         fontFamily: 'monospace',
                                         fontSize: 11,
-                                        color: '#86efac',
+                                        color: 'var(--color-text-primary)',
                                         maxHeight: 280,
                                         overflow: 'auto'
                                     }}>
