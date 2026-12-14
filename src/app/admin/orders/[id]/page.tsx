@@ -54,6 +54,20 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
     const [undoItem, setUndoItem] = useState<StatusUndoDescriptor | null>(null);
     const [undoLoading, setUndoLoading] = useState(false);
 
+    // Collapsible right-sidebar panels & Order Actions sub-accordions
+    const [openSections, setOpenSections] = useState({
+        courierLogistics: true,
+        orderActions: true,
+        statusSection: false,
+        paymentSection: false,
+        trackingSection: false,
+        notifications: false,
+        timeline: false,
+    });
+    const toggleSection = (key: keyof typeof openSections) => {
+        setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+    };
+
     const loadNotificationLogs = useCallback(async () => {
         try {
             const logs = await getOrderNotificationLogs(id);
@@ -593,21 +607,37 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
                     
                     {/* Courier Logistics Panel */}
                     <div style={panelStyle}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, borderBottom: '1px solid var(--color-border)', paddingBottom: 12 }}>
-                            <h3 style={{ ...panelTitleStyle, display: 'flex', alignItems: 'center', gap: 6, margin: 0 }}>
+                        <button
+                            type="button"
+                            aria-expanded={openSections.courierLogistics}
+                            onClick={() => toggleSection('courierLogistics')}
+                            style={{
+                                ...panelHeaderToggleStyle,
+                                marginBottom: openSections.courierLogistics ? 16 : 0,
+                                borderBottom: openSections.courierLogistics ? '1px solid var(--color-border)' : 'none',
+                                paddingBottom: openSections.courierLogistics ? 12 : 0,
+                            }}
+                        >
+                            <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                                 <Truck size={15} /> Courier Logistics
-                            </h3>
-                            {order.courier?.environment && (
-                                <span style={{
-                                    fontSize: 9, fontWeight: 800, textTransform: 'uppercase',
-                                    padding: '2px 6px', borderRadius: 'var(--radius-sm)',
-                                    background: order.courier.environment === 'mock' ? 'rgba(168, 85, 247, 0.2)' : order.courier.environment === 'sandbox' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(34, 197, 94, 0.2)',
-                                    color: order.courier.environment === 'mock' ? '#c084fc' : order.courier.environment === 'sandbox' ? '#f59e0b' : '#22c55e',
-                                }}>
-                                    {order.courier.environment} mode
-                                </span>
-                            )}
-                        </div>
+                            </span>
+                            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                {order.courier?.environment && (
+                                    <span style={{
+                                        fontSize: 9, fontWeight: 800, textTransform: 'uppercase',
+                                        padding: '2px 6px', borderRadius: 'var(--radius-sm)',
+                                        background: order.courier.environment === 'mock' ? 'rgba(168, 85, 247, 0.2)' : order.courier.environment === 'sandbox' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(34, 197, 94, 0.2)',
+                                        color: order.courier.environment === 'mock' ? '#c084fc' : order.courier.environment === 'sandbox' ? '#f59e0b' : '#22c55e',
+                                    }}>
+                                        {order.courier.environment} mode
+                                    </span>
+                                )}
+                                {openSections.courierLogistics ? <ChevronUp size={16} color="var(--color-text-muted)" /> : <ChevronDown size={16} color="var(--color-text-muted)" />}
+                            </span>
+                        </button>
+
+                        {openSections.courierLogistics && (
+                        <>
 
                         {order.courier?.needsReview && (
                             <div style={{
@@ -812,154 +842,265 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
                                 )}
                             </div>
                         )}
+                        </>
+                        )}
                     </div>
 
                     {/* Order Status Action Panel */}
                     <div style={panelStyle}>
-                        <h3 style={{ ...panelTitleStyle, display: 'flex', alignItems: 'center', gap: 6 }}><Edit3 size={15} /> Order Actions</h3>
+                        <button
+                            type="button"
+                            aria-expanded={openSections.orderActions}
+                            onClick={() => toggleSection('orderActions')}
+                            style={{
+                                ...panelHeaderToggleStyle,
+                                marginBottom: openSections.orderActions ? 14 : 0,
+                                borderBottom: openSections.orderActions ? '1px solid var(--color-border)' : 'none',
+                                paddingBottom: openSections.orderActions ? 12 : 0,
+                            }}
+                        >
+                            <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <Edit3 size={15} /> Order Actions
+                            </span>
+                            {openSections.orderActions ? <ChevronUp size={16} color="var(--color-text-muted)" /> : <ChevronDown size={16} color="var(--color-text-muted)" />}
+                        </button>
 
-                        {/* Lifecycle Quick Actions driven by VALID_ORDER_TRANSITIONS */}
-                        {(() => {
-                            const allowed = VALID_ORDER_TRANSITIONS[order.status] || [];
-                            const quickDefs: Array<{ target: string; label: string; color: string; bg: string; border: string }> = [
-                                { target: 'confirmed', label: 'Confirm Order', color: '#3b82f6', bg: 'rgba(59, 130, 246, 0.14)', border: 'rgba(59, 130, 246, 0.4)' },
-                                { target: 'processing', label: 'Start Processing', color: '#14b8a6', bg: 'rgba(20, 184, 166, 0.14)', border: 'rgba(20, 184, 166, 0.4)' },
-                                { target: 'shipped', label: 'Mark Shipped', color: '#6366f1', bg: 'rgba(99, 102, 241, 0.14)', border: 'rgba(99, 102, 241, 0.4)' },
-                                { target: 'in_transit', label: 'Mark In Transit', color: '#818cf8', bg: 'rgba(129, 140, 248, 0.14)', border: 'rgba(129, 140, 248, 0.4)' },
-                                { target: 'delivered', label: 'Mark Delivered', color: '#22c55e', bg: 'rgba(34, 197, 94, 0.14)', border: 'rgba(34, 197, 94, 0.4)' },
-                                { target: 'on_hold', label: 'Put On Hold', color: '#f97316', bg: 'rgba(249, 115, 22, 0.14)', border: 'rgba(249, 115, 22, 0.4)' },
-                                { target: 'cancelled', label: 'Cancel Order', color: '#ef4444', bg: 'rgba(239, 68, 68, 0.14)', border: 'rgba(239, 68, 68, 0.4)' },
-                            ];
-                            const visibleQuick = quickDefs.filter((q) => allowed.includes(q.target));
-                            if (visibleQuick.length === 0) return null;
-                            return (
-                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
-                                    {visibleQuick.map((q) => (
-                                        <button
-                                            key={q.target}
-                                            type="button"
-                                            disabled={updatingStatus}
-                                            onClick={() => handleQuickStatusAction(q.target)}
-                                            style={{
-                                                flex: '1 1 110px',
-                                                padding: '8px 10px',
-                                                borderRadius: 'var(--radius-md)',
-                                                border: `1px solid ${q.border}`,
-                                                background: q.bg,
-                                                color: q.color,
-                                                fontSize: 12,
-                                                fontWeight: 700,
-                                                cursor: updatingStatus ? 'wait' : 'pointer',
-                                            }}
+                        {openSections.orderActions && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                            {/* 1. Order Status Section */}
+                            <div style={accordionSectionStyle}>
+                                <button
+                                    type="button"
+                                    aria-expanded={openSections.statusSection}
+                                    onClick={() => toggleSection('statusSection')}
+                                    style={accordionTriggerStyle}
+                                >
+                                    <span>Order Status</span>
+                                    <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                        <span style={{
+                                            fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 9999,
+                                            background: oStatus.bg, color: oStatus.color,
+                                        }}>
+                                            {oStatus.label}
+                                        </span>
+                                        {openSections.statusSection ? <ChevronUp size={14} color="var(--color-text-muted)" /> : <ChevronDown size={14} color="var(--color-text-muted)" />}
+                                    </span>
+                                </button>
+
+                                {openSections.statusSection && (
+                                    <div style={{ paddingTop: 12 }}>
+                                        {/* Lifecycle Quick Actions driven by VALID_ORDER_TRANSITIONS */}
+                                        {(() => {
+                                            const allowed = VALID_ORDER_TRANSITIONS[order.status] || [];
+                                            const quickDefs: Array<{ target: string; label: string; color: string; bg: string; border: string }> = [
+                                                { target: 'confirmed', label: 'Confirm Order', color: '#3b82f6', bg: 'rgba(59, 130, 246, 0.14)', border: 'rgba(59, 130, 246, 0.4)' },
+                                                { target: 'processing', label: 'Start Processing', color: '#14b8a6', bg: 'rgba(20, 184, 166, 0.14)', border: 'rgba(20, 184, 166, 0.4)' },
+                                                { target: 'shipped', label: 'Mark Shipped', color: '#6366f1', bg: 'rgba(99, 102, 241, 0.14)', border: 'rgba(99, 102, 241, 0.4)' },
+                                                { target: 'in_transit', label: 'Mark In Transit', color: '#818cf8', bg: 'rgba(129, 140, 248, 0.14)', border: 'rgba(129, 140, 248, 0.4)' },
+                                                { target: 'delivered', label: 'Mark Delivered', color: '#22c55e', bg: 'rgba(34, 197, 94, 0.14)', border: 'rgba(34, 197, 94, 0.4)' },
+                                                { target: 'on_hold', label: 'Put On Hold', color: '#f97316', bg: 'rgba(249, 115, 22, 0.14)', border: 'rgba(249, 115, 22, 0.4)' },
+                                                { target: 'cancelled', label: 'Cancel Order', color: '#ef4444', bg: 'rgba(239, 68, 68, 0.14)', border: 'rgba(239, 68, 68, 0.4)' },
+                                            ];
+                                            const visibleQuick = quickDefs.filter((q) => allowed.includes(q.target));
+                                            if (visibleQuick.length === 0) return null;
+                                            return (
+                                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+                                                    {visibleQuick.map((q) => (
+                                                        <button
+                                                            key={q.target}
+                                                            type="button"
+                                                            disabled={updatingStatus}
+                                                            onClick={() => handleQuickStatusAction(q.target)}
+                                                            style={{
+                                                                flex: '1 1 110px',
+                                                                padding: '8px 10px',
+                                                                borderRadius: 'var(--radius-md)',
+                                                                border: `1px solid ${q.border}`,
+                                                                background: q.bg,
+                                                                color: q.color,
+                                                                fontSize: 12,
+                                                                fontWeight: 700,
+                                                                cursor: updatingStatus ? 'wait' : 'pointer',
+                                                            }}
+                                                        >
+                                                            {q.label}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            );
+                                        })()}
+
+                                        {/* Status Update Form */}
+                                        <form onSubmit={handleStatusUpdate}>
+                                            <label style={labelStyle}>Order Status</label>
+                                            <select
+                                                value={status}
+                                                onChange={(e) => setStatus(e.target.value)}
+                                                style={inputStyle}
+                                            >
+                                                {Array.from(new Set([order.status, ...(VALID_ORDER_TRANSITIONS[order.status] || [])])).map(st => (
+                                                    <option key={st} value={st} style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-primary)' }}>
+                                                        {st.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')}
+                                                    </option>
+                                                ))}
+                                            </select>
+
+                                            <label style={{ ...labelStyle, marginTop: 12 }}>Status Update Note</label>
+                                            <textarea
+                                                value={statusNote}
+                                                onChange={(e) => setStatusNote(e.target.value)}
+                                                placeholder="Add optional log note..."
+                                                rows={2}
+                                                style={{ ...inputStyle, resize: 'none' }}
+                                            />
+
+                                            <button type="submit" disabled={updatingStatus || order.status === status} style={submitButtonStyle}>
+                                                {updatingStatus ? <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} /> : <Send size={13} />} Update Status
+                                            </button>
+                                        </form>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* 2. Payment Status Section */}
+                            <div style={accordionSectionStyle}>
+                                <button
+                                    type="button"
+                                    aria-expanded={openSections.paymentSection}
+                                    onClick={() => toggleSection('paymentSection')}
+                                    style={accordionTriggerStyle}
+                                >
+                                    <span>Payment Status</span>
+                                    <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                        <span style={{
+                                            fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 9999,
+                                            background: pStatus.bg, color: pStatus.color,
+                                        }}>
+                                            {pStatus.label}
+                                        </span>
+                                        {openSections.paymentSection ? <ChevronUp size={14} color="var(--color-text-muted)" /> : <ChevronDown size={14} color="var(--color-text-muted)" />}
+                                    </span>
+                                </button>
+
+                                {openSections.paymentSection && (
+                                    <form onSubmit={handlePaymentUpdate} style={{ paddingTop: 12 }}>
+                                        <label style={labelStyle}>Payment Status</label>
+                                        <select
+                                            value={paymentStatus}
+                                            onChange={(e) => setPaymentStatus(e.target.value)}
+                                            style={inputStyle}
                                         >
-                                            {q.label}
+                                            <option value="pending">Pending</option>
+                                            <option value="captured">Paid</option>
+                                            <option value="refunded">Refunded</option>
+                                            <option value="failed">Failed</option>
+                                        </select>
+
+                                        <button type="submit" disabled={updatingPayment || order.payment_status === paymentStatus} style={{ ...submitButtonStyle, background: 'var(--color-bg-elevated)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}>
+                                            {updatingPayment ? <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} /> : <CheckCircle2 size={13} />} Update Payment
                                         </button>
-                                    ))}
-                                </div>
-                            );
-                        })()}
+                                    </form>
+                                )}
+                            </div>
 
-                        {/* Status Update Form */}
-                        <form onSubmit={handleStatusUpdate} style={{ borderBottom: '1px solid var(--color-border)', paddingBottom: 20, marginBottom: 20 }}>
-                            <label style={labelStyle}>Order Status</label>
-                            <select
-                                value={status}
-                                onChange={(e) => setStatus(e.target.value)}
-                                style={inputStyle}
-                            >
-                                {Array.from(new Set([order.status, ...(VALID_ORDER_TRANSITIONS[order.status] || [])])).map(st => (
-                                    <option key={st} value={st} style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-primary)' }}>
-                                        {st.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')}
-                                    </option>
-                                ))}
-                            </select>
+                            {/* 3. Delivery / Courier Info Section */}
+                            <div style={{ ...accordionSectionStyle, borderBottom: 'none', paddingBottom: 0 }}>
+                                <button
+                                    type="button"
+                                    aria-expanded={openSections.trackingSection}
+                                    onClick={() => toggleSection('trackingSection')}
+                                    style={accordionTriggerStyle}
+                                >
+                                    <span>Delivery / Courier Info</span>
+                                    <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                        <span style={{
+                                            fontSize: 11, fontWeight: 600, padding: '2px 8px', borderRadius: 9999,
+                                            background: 'var(--color-bg-tertiary)', border: '1px solid var(--color-border)',
+                                            color: 'var(--color-text-secondary)',
+                                            maxWidth: 100, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                                        }}>
+                                            {order.tracking_number || order.courier?.consignmentId || 'Not set'}
+                                        </span>
+                                        {openSections.trackingSection ? <ChevronUp size={14} color="var(--color-text-muted)" /> : <ChevronDown size={14} color="var(--color-text-muted)" />}
+                                    </span>
+                                </button>
 
-                            <label style={{ ...labelStyle, marginTop: 12 }}>Status Update Note</label>
-                            <textarea
-                                value={statusNote}
-                                onChange={(e) => setStatusNote(e.target.value)}
-                                placeholder="Add optional log note..."
-                                rows={2}
-                                style={{ ...inputStyle, resize: 'none' }}
-                            />
+                                {openSections.trackingSection && (
+                                    <form onSubmit={handleTrackingUpdate} style={{ paddingTop: 12 }}>
+                                        <label style={labelStyle}>Tracking Number</label>
+                                        <input
+                                            type="text"
+                                            value={trackingNumber}
+                                            onChange={(e) => setTrackingNumber(e.target.value)}
+                                            placeholder="Courier Tracking Code"
+                                            style={inputStyle}
+                                        />
 
-                            <button type="submit" disabled={updatingStatus || order.status === status} style={submitButtonStyle}>
-                                {updatingStatus ? <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} /> : <Send size={13} />} Update Status
-                            </button>
-                        </form>
+                                        <label style={{ ...labelStyle, marginTop: 10 }}>Tracking Portal URL</label>
+                                        <input
+                                            type="text"
+                                            value={trackingUrl}
+                                            onChange={(e) => setTrackingUrl(e.target.value)}
+                                            placeholder="e.g. https://steadfast.com/track"
+                                            style={inputStyle}
+                                        />
 
-                        {/* Payment Update Form */}
-                        <form onSubmit={handlePaymentUpdate} style={{ borderBottom: '1px solid var(--color-border)', paddingBottom: 20, marginBottom: 20 }}>
-                            <label style={labelStyle}>Payment Status</label>
-                            <select
-                                value={paymentStatus}
-                                onChange={(e) => setPaymentStatus(e.target.value)}
-                                style={inputStyle}
-                            >
-                                <option value="pending">Pending</option>
-                                <option value="captured">Paid</option>
-                                <option value="refunded">Refunded</option>
-                                <option value="failed">Failed</option>
-                            </select>
+                                        <label style={{ ...labelStyle, marginTop: 10 }}>Estimated Delivery Date</label>
+                                        <input
+                                            type="date"
+                                            value={estimatedDelivery}
+                                            onChange={(e) => setEstimatedDelivery(e.target.value)}
+                                            style={inputStyle}
+                                        />
 
-                            <button type="submit" disabled={updatingPayment || order.payment_status === paymentStatus} style={{ ...submitButtonStyle, background: 'var(--color-bg-elevated)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}>
-                                {updatingPayment ? <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} /> : <CheckCircle2 size={13} />} Update Payment
-                            </button>
-                        </form>
-
-                        {/* Tracking details Form */}
-                        <form onSubmit={handleTrackingUpdate}>
-                            <h4 style={{ fontSize: 13, fontWeight: 700, margin: '0 0 12px 0', textTransform: 'uppercase', letterSpacing: 0.5, color: 'var(--color-text-secondary)' }}>Delivery / Courier Info</h4>
-                            
-                            <label style={labelStyle}>Tracking Number</label>
-                            <input
-                                type="text"
-                                value={trackingNumber}
-                                onChange={(e) => setTrackingNumber(e.target.value)}
-                                placeholder="Courier Tracking Code"
-                                style={inputStyle}
-                            />
-
-                            <label style={{ ...labelStyle, marginTop: 10 }}>Tracking Portal URL</label>
-                            <input
-                                type="text"
-                                value={trackingUrl}
-                                onChange={(e) => setTrackingUrl(e.target.value)}
-                                placeholder="e.g. https://steadfast.com/track"
-                                style={inputStyle}
-                            />
-
-                            <label style={{ ...labelStyle, marginTop: 10 }}>Estimated Delivery Date</label>
-                            <input
-                                type="date"
-                                value={estimatedDelivery}
-                                onChange={(e) => setEstimatedDelivery(e.target.value)}
-                                style={inputStyle}
-                            />
-
-                            <button type="submit" disabled={updatingTracking} style={{ ...submitButtonStyle, background: 'var(--color-bg-elevated)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}>
-                                {updatingTracking ? <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} /> : <Check size={13} />} Save Tracking
-                            </button>
-                        </form>
+                                        <button type="submit" disabled={updatingTracking} style={{ ...submitButtonStyle, background: 'var(--color-bg-elevated)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}>
+                                            {updatingTracking ? <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} /> : <Check size={13} />} Save Tracking
+                                        </button>
+                                    </form>
+                                )}
+                            </div>
+                        </div>
+                        )}
                     </div>
 
                     {/* Customer Notifications Panel */}
                     <div style={panelStyle}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--color-border)', paddingBottom: 10, marginBottom: 14 }}>
-                            <h3 style={{ fontSize: 16, fontWeight: 700, margin: 0, fontFamily: "'Outfit', sans-serif", color: 'var(--color-text-primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
-                                <Bell size={15} style={{ color: '#f5c518' }} /> Notifications ({notificationLogs.length})
-                            </h3>
+                        <div style={{
+                            display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                            borderBottom: openSections.notifications ? '1px solid var(--color-border)' : 'none',
+                            paddingBottom: openSections.notifications ? 10 : 0,
+                            marginBottom: openSections.notifications ? 14 : 0,
+                        }}>
                             <button
                                 type="button"
-                                onClick={loadNotificationLogs}
-                                style={{ background: 'none', border: 'none', color: 'var(--color-text-muted)', cursor: 'pointer', padding: 2 }}
+                                aria-expanded={openSections.notifications}
+                                onClick={() => toggleSection('notifications')}
+                                style={{
+                                    ...panelHeaderToggleStyle,
+                                    marginBottom: 0,
+                                    borderBottom: 'none',
+                                    paddingBottom: 0,
+                                }}
+                            >
+                                <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                    <Bell size={15} style={{ color: 'var(--color-accent)' }} /> Notifications ({notificationLogs.length})
+                                </span>
+                                {openSections.notifications ? <ChevronUp size={16} color="var(--color-text-muted)" /> : <ChevronDown size={16} color="var(--color-text-muted)" />}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    loadNotificationLogs();
+                                }}
+                                style={{ background: 'none', border: 'none', color: 'var(--color-text-muted)', cursor: 'pointer', padding: 2, flexShrink: 0 }}
                                 title="Refresh notification logs"
                             >
                                 <RefreshCw size={13} />
                             </button>
                         </div>
 
-                        {notificationLogs.length === 0 ? (
+                        {openSections.notifications && (notificationLogs.length === 0 ? (
                             <div style={{ fontSize: 12, color: 'var(--color-text-muted)', textAlign: 'center', padding: '12px 0' }}>
                                 No notifications dispatched yet.
                             </div>
@@ -1035,12 +1176,28 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
                                     );
                                 })}
                             </div>
-                        )}
+                        ))}
                     </div>
 
                     {/* Timeline Log */}
                     <div style={panelStyle}>
-                        <h3 style={{ ...panelTitleStyle, display: 'flex', alignItems: 'center', gap: 6 }}><Calendar size={15} /> Order Timeline</h3>
+                        <button
+                            type="button"
+                            aria-expanded={openSections.timeline}
+                            onClick={() => toggleSection('timeline')}
+                            style={{
+                                ...panelHeaderToggleStyle,
+                                marginBottom: openSections.timeline ? 18 : 0,
+                                borderBottom: openSections.timeline ? '1px solid var(--color-border)' : 'none',
+                                paddingBottom: openSections.timeline ? 10 : 0,
+                            }}
+                        >
+                            <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <Calendar size={15} /> Order Timeline ({(order.status_history?.length || 0) + (order.activity?.length || 0)})
+                            </span>
+                            {openSections.timeline ? <ChevronUp size={16} color="var(--color-text-muted)" /> : <ChevronDown size={16} color="var(--color-text-muted)" />}
+                        </button>
+                        {openSections.timeline && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 20, position: 'relative', paddingLeft: 12 }}>
                             {/* Vertical timeline line */}
                             <div style={{
@@ -1093,6 +1250,7 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
                                     );
                                 })}
                         </div>
+                        )}
                     </div>
 
                 </div>
@@ -1125,6 +1283,42 @@ const panelTitleStyle: React.CSSProperties = {
     borderBottom: '1px solid var(--color-border)',
     paddingBottom: 10,
     color: 'var(--color-text-primary)',
+};
+
+const panelHeaderToggleStyle: React.CSSProperties = {
+    width: '100%',
+    background: 'none',
+    border: 'none',
+    padding: 0,
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    fontSize: 16,
+    fontWeight: 700,
+    fontFamily: "'Outfit', sans-serif",
+    color: 'var(--color-text-primary)',
+    cursor: 'pointer',
+    textAlign: 'left',
+};
+
+const accordionSectionStyle: React.CSSProperties = {
+    borderBottom: '1px solid var(--color-border)',
+    paddingBottom: 12,
+};
+
+const accordionTriggerStyle: React.CSSProperties = {
+    width: '100%',
+    background: 'none',
+    border: 'none',
+    padding: '4px 0',
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    fontSize: 13,
+    fontWeight: 700,
+    color: 'var(--color-text-primary)',
+    cursor: 'pointer',
+    textAlign: 'left',
 };
 
 const labelStyle: React.CSSProperties = {

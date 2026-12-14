@@ -438,6 +438,16 @@ test('Parcel QR Scanning, Courier Handover & Return Intake', async (t) => {
         assert.equal(orderDetailPage.includes('Billing Details'), false);
         assert.match(orderDetailPage, /Additional Information/);
         assert.match(orderDetailPage, /Courier Logistics/);
+        assert.match(orderDetailPage, /openSections/);
+        assert.match(orderDetailPage, /toggleSection/);
+        assert.match(orderDetailPage, /aria-expanded=\{openSections\.orderActions\}/);
+        assert.match(orderDetailPage, /aria-expanded=\{openSections\.statusSection\}/);
+        assert.match(orderDetailPage, /aria-expanded=\{openSections\.paymentSection\}/);
+        assert.match(orderDetailPage, /aria-expanded=\{openSections\.trackingSection\}/);
+        assert.match(orderDetailPage, /Order Actions/);
+        assert.match(orderDetailPage, /Order Status/);
+        assert.match(orderDetailPage, /Payment Status/);
+        assert.match(orderDetailPage, /Delivery \/ Courier Info/);
     });
 
     await t.test('Live mobile sync reconciles processing queue and handover batch in real time', () => {
