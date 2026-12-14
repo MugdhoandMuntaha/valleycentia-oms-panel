@@ -1,10 +1,14 @@
-import { NextResponse } from 'next/server';
 import connectToDatabase from '@/lib/mongodb';
 import Order from '@/lib/models/Order';
 import { authenticateMobileRequest } from '@/lib/mobileAuth';
+import { mobileJson, mobileOptionsResponse } from '@/lib/mobileCors';
 import type { ProcessingScanOrderItem } from '@/lib/couriers/scanQueue';
 
 export const dynamic = 'force-dynamic';
+
+export function OPTIONS() {
+    return mobileOptionsResponse();
+}
 
 function getDhakaStartOfDay(): Date {
     const offsetMs = 6 * 60 * 60 * 1000;
@@ -20,7 +24,7 @@ function getDhakaStartOfDay(): Date {
 export async function GET(req: Request) {
     const actor = await authenticateMobileRequest(req);
     if (!actor) {
-        return NextResponse.json(
+        return mobileJson(
             { success: false, error: 'Unauthorized: valid mobile bearer token required.' },
             { status: 401 }
         );
@@ -75,7 +79,7 @@ export async function GET(req: Request) {
             }
         );
 
-        return NextResponse.json({
+        return mobileJson({
             success: true,
             processingOrders,
             summary: {
@@ -86,7 +90,7 @@ export async function GET(req: Request) {
         });
     } catch (err) {
         console.error('[Mobile Scanner Queue Error]:', err);
-        return NextResponse.json(
+        return mobileJson(
             { success: false, error: 'Failed to load processing orders queue.' },
             { status: 500 }
         );

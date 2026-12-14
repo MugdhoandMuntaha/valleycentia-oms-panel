@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { signMobileToken, verifyMobileToken } from '../src/lib/mobileToken.ts';
+import { MOBILE_CORS_HEADERS, mobileOptionsResponse, mobileJson } from '../src/lib/mobileCors.ts';
 import { extractParcelScanCandidates } from '../src/lib/couriers/scanCodeParser.ts';
 
 test('Mobile Auth & Scanner API Suite', async (t) => {
@@ -79,7 +80,19 @@ test('Mobile Auth & Scanner API Suite', async (t) => {
         assert.equal(urlCandidates[0], '1VHUWDBK');
     });
 
-    await t.test('Mobile scanner API routes exist and enforce authenticateMobileRequest', () => {
+    await t.test('Mobile scanner API routes exist and enforce authenticateMobileRequest and CORS', async () => {
+        assert.equal(MOBILE_CORS_HEADERS['Access-Control-Allow-Origin'], '*');
+        assert.match(MOBILE_CORS_HEADERS['Access-Control-Allow-Methods'], /OPTIONS/);
+        assert.match(MOBILE_CORS_HEADERS['Access-Control-Allow-Headers'], /Authorization/i);
+
+        const optRes = mobileOptionsResponse();
+        assert.equal(optRes.status, 204);
+        assert.equal(optRes.headers.get('Access-Control-Allow-Origin'), '*');
+
+        const jsonRes = mobileJson({ ok: true }, { status: 201 });
+        assert.equal(jsonRes.status, 201);
+        assert.equal(jsonRes.headers.get('Access-Control-Allow-Origin'), '*');
+
         const loginRoute = fs.readFileSync(
             path.join(process.cwd(), 'src/app/api/mobile/auth/login/route.ts'),
             'utf8'
@@ -96,6 +109,12 @@ test('Mobile Auth & Scanner API Suite', async (t) => {
             path.join(process.cwd(), 'src/app/api/mobile/scanner/link/route.ts'),
             'utf8'
         );
+
+        for (const routeSrc of [loginRoute, queueRoute, scanRoute, linkRoute]) {
+            assert.match(routeSrc, /export function OPTIONS/);
+            assert.match(routeSrc, /mobileOptionsResponse/);
+            assert.match(routeSrc, /mobileJson/);
+        }
 
         assert.match(loginRoute, /signMobileToken/);
         assert.match(loginRoute, /isUserAdmin/);

@@ -1,7 +1,7 @@
-import { NextResponse } from 'next/server';
 import connectToDatabase from '@/lib/mongodb';
 import Order from '@/lib/models/Order';
 import { authenticateMobileRequest } from '@/lib/mobileAuth';
+import { mobileJson, mobileOptionsResponse } from '@/lib/mobileCors';
 import { extractParcelScanCandidates } from '@/lib/couriers/scanCodeParser';
 import {
     advanceOrderToShipped,
@@ -13,10 +13,14 @@ import { sanitizeNoSql } from '@/lib/sanitize';
 
 type ScanMode = 'handover' | 'lookup' | 'return';
 
+export function OPTIONS() {
+    return mobileOptionsResponse();
+}
+
 export async function POST(req: Request) {
     const actor = await authenticateMobileRequest(req);
     if (!actor) {
-        return NextResponse.json(
+        return mobileJson(
             { success: false, error: 'Unauthorized: valid mobile bearer token required.' },
             { status: 401 }
         );
@@ -25,7 +29,7 @@ export async function POST(req: Request) {
     try {
         const rawBody = await req.json().catch(() => null);
         if (!rawBody || typeof rawBody !== 'object') {
-            return NextResponse.json(
+            return mobileJson(
                 { success: false, error: 'Invalid JSON request body.' },
                 { status: 400 }
             );
@@ -50,7 +54,7 @@ export async function POST(req: Request) {
 
         const candidates = extractParcelScanCandidates(rawCode);
         if (candidates.length === 0) {
-            return NextResponse.json(
+            return mobileJson(
                 { success: false, found: false, error: 'Empty scan code.' },
                 { status: 400 }
             );
@@ -63,7 +67,7 @@ export async function POST(req: Request) {
         });
 
         if (!order) {
-            return NextResponse.json({
+            return mobileJson({
                 success: false,
                 found: false,
                 extractedCode: candidates[0],
@@ -76,7 +80,7 @@ export async function POST(req: Request) {
         const matchedCode = candidates[0];
 
         if (mode === 'lookup') {
-            return NextResponse.json({
+            return mobileJson({
                 success: true,
                 found: true,
                 matchedCode,
@@ -101,7 +105,7 @@ export async function POST(req: Request) {
                     { skipNotification: true, skipHandledIncrement: true, skipStorefrontSync: true }
                 );
                 if (prepRes.error) {
-                    return NextResponse.json({
+                    return mobileJson({
                         success: false,
                         found: true,
                         matchedCode,
@@ -119,7 +123,7 @@ export async function POST(req: Request) {
             );
 
             if (returnRes.error) {
-                return NextResponse.json({
+                return mobileJson({
                     success: false,
                     found: true,
                     matchedCode,
@@ -129,7 +133,7 @@ export async function POST(req: Request) {
             }
 
             const fresh = await Order.findById(orderId).lean();
-            return NextResponse.json({
+            return mobileJson({
                 success: true,
                 found: true,
                 matchedCode,
@@ -139,7 +143,7 @@ export async function POST(req: Request) {
 
         // Default mode: 'handover'
         if (order.status === 'shipped' || order.status === 'in_transit') {
-            return NextResponse.json({
+            return mobileJson({
                 success: true,
                 found: true,
                 alreadyShipped: true,
@@ -150,7 +154,7 @@ export async function POST(req: Request) {
 
         const validInitialStatuses = ['confirmed', 'processing', 'pending', 'on_hold', 'scheduled'];
         if (!validInitialStatuses.includes(order.status)) {
-            return NextResponse.json({
+            return mobileJson({
                 success: false,
                 found: true,
                 matchedCode,
@@ -199,7 +203,7 @@ export async function POST(req: Request) {
         );
 
         if (shipRes.error) {
-            return NextResponse.json({
+            return mobileJson({
                 success: false,
                 found: true,
                 matchedCode,
@@ -208,7 +212,7 @@ export async function POST(req: Request) {
         }
 
         const fresh = await Order.findById(orderId).lean();
-        return NextResponse.json({
+        return mobileJson({
             success: true,
             found: true,
             alreadyShipped: false,
@@ -217,7 +221,7 @@ export async function POST(req: Request) {
         });
     } catch (err) {
         console.error('[Mobile Scanner Scan Error]:', err);
-        return NextResponse.json(
+        return mobileJson(
             { success: false, error: 'Failed to process parcel scan.' },
             { status: 500 }
         );

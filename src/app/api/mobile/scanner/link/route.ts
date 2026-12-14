@@ -1,7 +1,7 @@
-import { NextResponse } from 'next/server';
 import connectToDatabase from '@/lib/mongodb';
 import Order from '@/lib/models/Order';
 import { authenticateMobileRequest } from '@/lib/mobileAuth';
+import { mobileJson, mobileOptionsResponse } from '@/lib/mobileCors';
 import { buildPathaoTrackingUrl, extractParcelScanCandidates } from '@/lib/couriers/scanCodeParser';
 import {
     advanceOrderToShipped,
@@ -11,10 +11,14 @@ import {
 } from '@/lib/mobileScannerHelpers';
 import { sanitizeNoSql } from '@/lib/sanitize';
 
+export function OPTIONS() {
+    return mobileOptionsResponse();
+}
+
 export async function POST(req: Request) {
     const actor = await authenticateMobileRequest(req);
     if (!actor) {
-        return NextResponse.json(
+        return mobileJson(
             { success: false, error: 'Unauthorized: valid mobile bearer token required.' },
             { status: 401 }
         );
@@ -23,7 +27,7 @@ export async function POST(req: Request) {
     try {
         const rawBody = await req.json().catch(() => null);
         if (!rawBody || typeof rawBody !== 'object') {
-            return NextResponse.json(
+            return mobileJson(
                 { success: false, error: 'Invalid JSON request body.' },
                 { status: 400 }
             );
@@ -40,7 +44,7 @@ export async function POST(req: Request) {
         const consignmentCandidates = extractParcelScanCandidates(input.consignmentCode || '');
         const consignmentId = consignmentCandidates[0];
         if (!consignmentId) {
-            return NextResponse.json(
+            return mobileJson(
                 { success: false, error: 'Missing scanned consignment code.' },
                 { status: 400 }
             );
@@ -48,7 +52,7 @@ export async function POST(req: Request) {
 
         const targetCandidates = extractParcelScanCandidates(input.orderNumberOrId || '');
         if (targetCandidates.length === 0) {
-            return NextResponse.json(
+            return mobileJson(
                 { success: false, error: 'Please enter a ValleyCentia order number (e.g. VC-2911-713859).' },
                 { status: 400 }
             );
@@ -62,7 +66,7 @@ export async function POST(req: Request) {
         });
 
         if (!order) {
-            return NextResponse.json(
+            return mobileJson(
                 {
                     success: false,
                     error: `No ValleyCentia order found matching "${targetCandidates[0]}".`,
@@ -73,7 +77,7 @@ export async function POST(req: Request) {
 
         const eligibleStatuses = ['confirmed', 'processing', 'pending', 'on_hold', 'scheduled', 'shipped', 'in_transit'];
         if (!eligibleStatuses.includes(order.status)) {
-            return NextResponse.json(
+            return mobileJson(
                 {
                     success: false,
                     error: `Order #${order.orderNumber} is in "${order.status}" status and cannot be linked for dispatch.`,
@@ -91,7 +95,7 @@ export async function POST(req: Request) {
             .lean();
 
         if (conflicting) {
-            return NextResponse.json(
+            return mobileJson(
                 {
                     success: false,
                     error: `Consignment "${consignmentId}" is already linked to Order #${conflicting.orderNumber}.`,
@@ -135,7 +139,7 @@ export async function POST(req: Request) {
 
         if (order.status === 'shipped' || order.status === 'in_transit') {
             const freshAlready = await Order.findById(order._id).lean();
-            return NextResponse.json({
+            return mobileJson({
                 success: true,
                 alreadyShipped: true,
                 order: serializeMobileOrder((freshAlready || order.toObject()) as Record<string, any>),
@@ -152,18 +156,18 @@ export async function POST(req: Request) {
         );
 
         if (shipRes.error) {
-            return NextResponse.json({ success: false, error: shipRes.error }, { status: 400 });
+            return mobileJson({ success: false, error: shipRes.error }, { status: 400 });
         }
 
         const fresh = await Order.findById(orderId).lean();
-        return NextResponse.json({
+        return mobileJson({
             success: true,
             alreadyShipped: false,
             order: serializeMobileOrder((fresh || order.toObject()) as Record<string, any>),
         });
     } catch (err) {
         console.error('[Mobile Scanner Link Error]:', err);
-        return NextResponse.json(
+        return mobileJson(
             { success: false, error: 'Failed to link consignment barcode.' },
             { status: 500 }
         );

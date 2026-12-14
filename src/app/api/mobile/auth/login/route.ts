@@ -1,15 +1,19 @@
-import { NextResponse } from 'next/server';
 import connectToDatabase from '@/lib/mongodb';
 import User from '@/lib/models/User';
 import { isUserAdmin } from '@/lib/authUtils';
 import { signMobileToken } from '@/lib/mobileAuth';
+import { mobileJson, mobileOptionsResponse } from '@/lib/mobileCors';
 import { sanitizeNoSql } from '@/lib/sanitize';
+
+export function OPTIONS() {
+    return mobileOptionsResponse();
+}
 
 export async function POST(req: Request) {
     try {
         const rawBody = await req.json().catch(() => null);
         if (!rawBody || typeof rawBody !== 'object') {
-            return NextResponse.json(
+            return mobileJson(
                 { success: false, error: 'Invalid JSON request body.' },
                 { status: 400 }
             );
@@ -20,7 +24,7 @@ export async function POST(req: Request) {
         const password = typeof body.password === 'string' ? body.password : '';
 
         if (!email || !password) {
-            return NextResponse.json(
+            return mobileJson(
                 { success: false, error: 'Email and password are required.' },
                 { status: 400 }
             );
@@ -30,14 +34,14 @@ export async function POST(req: Request) {
         const user = await User.findOne({ email }).select('+password');
 
         if (!user) {
-            return NextResponse.json(
+            return mobileJson(
                 { success: false, error: 'No account found with this email.' },
                 { status: 401 }
             );
         }
 
         if (user.status === 'suspended') {
-            return NextResponse.json(
+            return mobileJson(
                 { success: false, error: 'Your account has been suspended.' },
                 { status: 403 }
             );
@@ -47,14 +51,14 @@ export async function POST(req: Request) {
         const role = (user.role || 'customer').toLowerCase();
 
         if (!isUserAdmin({ userId, email: user.email, role })) {
-            return NextResponse.json(
+            return mobileJson(
                 { success: false, error: 'Access denied. Only OMS admins can use the scanner app.' },
                 { status: 403 }
             );
         }
 
         if (!user.password) {
-            return NextResponse.json(
+            return mobileJson(
                 {
                     success: false,
                     error: 'This account uses Google sign-in. Set a password in Admin Panel to sign in on mobile.',
@@ -65,7 +69,7 @@ export async function POST(req: Request) {
 
         const isValid = await user.comparePassword(password);
         if (!isValid) {
-            return NextResponse.json(
+            return mobileJson(
                 { success: false, error: 'Invalid password.' },
                 { status: 401 }
             );
@@ -79,7 +83,7 @@ export async function POST(req: Request) {
             role,
         });
 
-        return NextResponse.json({
+        return mobileJson({
             success: true,
             token,
             user: {
@@ -91,7 +95,7 @@ export async function POST(req: Request) {
         });
     } catch (err) {
         console.error('[Mobile Login Error]:', err);
-        return NextResponse.json(
+        return mobileJson(
             { success: false, error: 'Authentication failed.' },
             { status: 500 }
         );
