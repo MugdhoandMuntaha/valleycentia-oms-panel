@@ -76,6 +76,91 @@ function parseClampedNumber(raw: string, max?: number): number {
     return parsed;
 }
 
+interface NumericInputProps {
+    value: number;
+    onValueChange: (next: number) => void;
+    max?: number;
+    integer?: boolean;
+    placeholder?: string;
+    title?: string;
+    style?: React.CSSProperties;
+}
+
+function NumericInput({
+    value,
+    onValueChange,
+    max,
+    integer = false,
+    placeholder = '0',
+    title,
+    style,
+}: NumericInputProps) {
+    const [text, setText] = useState<string>(() => (value === 0 ? '' : String(value)));
+    const isFocusedRef = useRef(false);
+
+    useEffect(() => {
+        if (!isFocusedRef.current) {
+            setText(value === 0 ? '' : String(value));
+        }
+    }, [value]);
+
+    const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const raw = e.target.value;
+        const pattern = integer ? /^\d*$/ : /^\d*\.?\d*$/;
+        if (!pattern.test(raw)) return;
+
+        if (raw === '') {
+            setText('');
+            onValueChange(0);
+            return;
+        }
+
+        const numeric = integer ? parseInt(raw, 10) : parseFloat(raw);
+        if (max !== undefined && Number.isFinite(numeric) && numeric > max) {
+            setText(String(max));
+            onValueChange(max);
+            return;
+        }
+
+        setText(raw);
+        if (Number.isFinite(numeric)) {
+            onValueChange(numeric);
+        }
+    };
+
+    const handleFocus = () => {
+        isFocusedRef.current = true;
+    };
+
+    const handleBlur = () => {
+        isFocusedRef.current = false;
+        if (text === '' || text === '.') {
+            setText('');
+            onValueChange(0);
+            return;
+        }
+        const normalized = integer
+            ? Math.max(0, Math.floor(parseClampedNumber(text, max)))
+            : parseClampedNumber(text, max);
+        onValueChange(normalized);
+        setText(normalized === 0 ? '' : String(normalized));
+    };
+
+    return (
+        <input
+            type="text"
+            inputMode={integer ? 'numeric' : 'decimal'}
+            value={text}
+            placeholder={placeholder}
+            title={title}
+            onChange={handleChange}
+            onFocus={handleFocus}
+            onBlur={handleBlur}
+            style={style}
+        />
+    );
+}
+
 function dispatchPointsMatchDefaults(
     current: DispatchPointInput[],
     defaults: DispatchPointInput[]
@@ -1022,12 +1107,9 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                         <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--color-text-secondary)', textTransform: 'uppercase', marginBottom: 6 }}>
                                             Purchase Price (৳)
                                         </label>
-                                        <input
-                                            type="number"
-                                            min="0"
-                                            step="any"
+                                        <NumericInput
                                             value={calcPurchasePrice}
-                                            onChange={(e) => setCalcPurchasePrice(parseClampedNumber(e.target.value))}
+                                            onValueChange={setCalcPurchasePrice}
                                             style={{
                                                 width: '100%',
                                                 padding: '9px 12px',
@@ -1045,12 +1127,9 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                         <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--color-text-secondary)', textTransform: 'uppercase', marginBottom: 6 }}>
                                             Selling Price (৳)
                                         </label>
-                                        <input
-                                            type="number"
-                                            min="0"
-                                            step="any"
+                                        <NumericInput
                                             value={calcSellingPrice}
-                                            onChange={(e) => setCalcSellingPrice(parseClampedNumber(e.target.value))}
+                                            onValueChange={setCalcSellingPrice}
                                             style={{
                                                 width: '100%',
                                                 padding: '9px 12px',
@@ -1122,12 +1201,9 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                             <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
                                                 Packaging Cost (৳/u)
                                             </label>
-                                            <input
-                                                type="number"
-                                                min="0"
-                                                step="any"
+                                            <NumericInput
                                                 value={calcPackagingCost}
-                                                onChange={(e) => setCalcPackagingCost(parseClampedNumber(e.target.value))}
+                                                onValueChange={setCalcPackagingCost}
                                                 style={{
                                                     width: '100%',
                                                     padding: '6px 10px',
@@ -1144,12 +1220,9 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                             <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
                                                 Courier Cost (৳/u)
                                             </label>
-                                            <input
-                                                type="number"
-                                                min="0"
-                                                step="any"
+                                            <NumericInput
                                                 value={calcCourierCost}
-                                                onChange={(e) => setCalcCourierCost(parseClampedNumber(e.target.value))}
+                                                onValueChange={setCalcCourierCost}
                                                 style={{
                                                     width: '100%',
                                                     padding: '6px 10px',
@@ -1166,12 +1239,9 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                             <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
                                                 Extra Expense (৳/u)
                                             </label>
-                                            <input
-                                                type="number"
-                                                min="0"
-                                                step="any"
+                                            <NumericInput
                                                 value={calcExtraExpense}
-                                                onChange={(e) => setCalcExtraExpense(parseClampedNumber(e.target.value))}
+                                                onValueChange={setCalcExtraExpense}
                                                 style={{
                                                     width: '100%',
                                                     padding: '6px 10px',
@@ -1188,12 +1258,9 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                             <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
                                                 Technical Cost (৳/u)
                                             </label>
-                                            <input
-                                                type="number"
-                                                min="0"
-                                                step="any"
+                                            <NumericInput
                                                 value={calcTechnicalCost}
-                                                onChange={(e) => setCalcTechnicalCost(parseClampedNumber(e.target.value))}
+                                                onValueChange={setCalcTechnicalCost}
                                                 style={{
                                                     width: '100%',
                                                     padding: '6px 10px',
@@ -1210,13 +1277,10 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                             <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
                                                 VAT Rate (%)
                                             </label>
-                                            <input
-                                                type="number"
-                                                min="0"
-                                                max="100"
-                                                step="any"
+                                            <NumericInput
                                                 value={calcVatPercent}
-                                                onChange={(e) => setCalcVatPercent(parseClampedNumber(e.target.value, 100))}
+                                                max={100}
+                                                onValueChange={setCalcVatPercent}
                                                 style={{
                                                     width: '100%',
                                                     padding: '6px 10px',
@@ -1233,13 +1297,10 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                             <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
                                                 Tax Rate (%)
                                             </label>
-                                            <input
-                                                type="number"
-                                                min="0"
-                                                max="100"
-                                                step="any"
+                                            <NumericInput
                                                 value={calcTaxPercent}
-                                                onChange={(e) => setCalcTaxPercent(parseClampedNumber(e.target.value, 100))}
+                                                max={100}
+                                                onValueChange={setCalcTaxPercent}
                                                 style={{
                                                     width: '100%',
                                                     padding: '6px 10px',
@@ -1309,12 +1370,10 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
 
                                                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 100 }}>
                                                     <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>Units:</span>
-                                                    <input
-                                                        type="number"
-                                                        min="0"
-                                                        step="1"
+                                                    <NumericInput
+                                                        integer
                                                         value={pt.dispatches}
-                                                        onChange={(e) => handleUpdateDispatchPoint(pt.id, 'dispatches', e.target.value)}
+                                                        onValueChange={(val) => handleUpdateDispatchPoint(pt.id, 'dispatches', String(val))}
                                                         style={{
                                                             width: '100%',
                                                             padding: '5px 8px',
@@ -1329,12 +1388,9 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
 
                                                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 110 }}>
                                                     <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>Return:</span>
-                                                    <input
-                                                        type="number"
-                                                        min="0"
-                                                        step="any"
+                                                    <NumericInput
                                                         value={pt.returnCost}
-                                                        onChange={(e) => handleUpdateDispatchPoint(pt.id, 'returnCost', e.target.value)}
+                                                        onValueChange={(val) => handleUpdateDispatchPoint(pt.id, 'returnCost', String(val))}
                                                         style={{
                                                             width: '100%',
                                                             padding: '5px 8px',
@@ -2623,12 +2679,9 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                     <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
                                         Packaging Cost (BDT/u)
                                     </label>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        step="any"
+                                    <NumericInput
                                         value={defaultsForm.packagingCost}
-                                        onChange={(e) => setDefaultsForm({ ...defaultsForm, packagingCost: parseClampedNumber(e.target.value) })}
+                                        onValueChange={(val) => setDefaultsForm({ ...defaultsForm, packagingCost: val })}
                                         style={{
                                             width: '100%',
                                             padding: '7px 10px',
@@ -2645,12 +2698,9 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                     <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
                                         Courier Cost (BDT/u)
                                     </label>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        step="any"
+                                    <NumericInput
                                         value={defaultsForm.courierCost}
-                                        onChange={(e) => setDefaultsForm({ ...defaultsForm, courierCost: parseClampedNumber(e.target.value) })}
+                                        onValueChange={(val) => setDefaultsForm({ ...defaultsForm, courierCost: val })}
                                         style={{
                                             width: '100%',
                                             padding: '7px 10px',
@@ -2667,12 +2717,9 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                     <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
                                         Extra Expense (BDT/u)
                                     </label>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        step="any"
+                                    <NumericInput
                                         value={defaultsForm.extraExpense}
-                                        onChange={(e) => setDefaultsForm({ ...defaultsForm, extraExpense: parseClampedNumber(e.target.value) })}
+                                        onValueChange={(val) => setDefaultsForm({ ...defaultsForm, extraExpense: val })}
                                         style={{
                                             width: '100%',
                                             padding: '7px 10px',
@@ -2689,12 +2736,9 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                     <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
                                         Technical Cost (BDT/u)
                                     </label>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        step="any"
+                                    <NumericInput
                                         value={defaultsForm.technicalCost}
-                                        onChange={(e) => setDefaultsForm({ ...defaultsForm, technicalCost: parseClampedNumber(e.target.value) })}
+                                        onValueChange={(val) => setDefaultsForm({ ...defaultsForm, technicalCost: val })}
                                         style={{
                                             width: '100%',
                                             padding: '7px 10px',
@@ -2711,13 +2755,10 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                     <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
                                         VAT Percent (%)
                                     </label>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        max="100"
-                                        step="any"
+                                    <NumericInput
                                         value={defaultsForm.vatPercent}
-                                        onChange={(e) => setDefaultsForm({ ...defaultsForm, vatPercent: parseClampedNumber(e.target.value, 100) })}
+                                        max={100}
+                                        onValueChange={(val) => setDefaultsForm({ ...defaultsForm, vatPercent: val })}
                                         style={{
                                             width: '100%',
                                             padding: '7px 10px',
@@ -2734,13 +2775,10 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                     <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
                                         Tax Percent (%)
                                     </label>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        max="100"
-                                        step="any"
+                                    <NumericInput
                                         value={defaultsForm.taxPercent}
-                                        onChange={(e) => setDefaultsForm({ ...defaultsForm, taxPercent: parseClampedNumber(e.target.value, 100) })}
+                                        max={100}
+                                        onValueChange={(val) => setDefaultsForm({ ...defaultsForm, taxPercent: val })}
                                         style={{
                                             width: '100%',
                                             padding: '7px 10px',
@@ -2801,15 +2839,12 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                                 }}
                                             />
 
-                                            <input
-                                                type="number"
-                                                min="0"
-                                                step="1"
+                                            <NumericInput
+                                                integer
                                                 value={pt.dispatches}
                                                 title="Typical dispatch volume (sets the mix)"
-                                                onChange={(e) => {
-                                                    const val = parseInt(e.target.value, 10);
-                                                    const updated = defaultsForm.dispatchPoints.map((p) => p.id === pt.id ? { ...p, dispatches: Number.isFinite(val) ? Math.max(0, val) : 0 } : p);
+                                                onValueChange={(val) => {
+                                                    const updated = defaultsForm.dispatchPoints.map((p) => p.id === pt.id ? { ...p, dispatches: val } : p);
                                                     setDefaultsForm({ ...defaultsForm, dispatchPoints: updated });
                                                 }}
                                                 style={{
@@ -2823,14 +2858,11 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                                 }}
                                             />
 
-                                            <input
-                                                type="number"
-                                                min="0"
-                                                step="any"
+                                            <NumericInput
                                                 value={pt.returnCost}
                                                 title="Return cost BDT per unit"
-                                                onChange={(e) => {
-                                                    const updated = defaultsForm.dispatchPoints.map((p) => p.id === pt.id ? { ...p, returnCost: parseClampedNumber(e.target.value) } : p);
+                                                onValueChange={(val) => {
+                                                    const updated = defaultsForm.dispatchPoints.map((p) => p.id === pt.id ? { ...p, returnCost: val } : p);
                                                     setDefaultsForm({ ...defaultsForm, dispatchPoints: updated });
                                                 }}
                                                 style={{

@@ -557,5 +557,7 @@ describe('ValleyCentia OMS - Costing Calculation Engine', () => {
         assert.ok(clientSrc.includes('showDispatchSection'));
         assert.ok(clientSrc.includes('showBreakdownSection'));
         assert.ok(clientSrc.includes('loadProductById'));
+        assert.ok(clientSrc.includes('function NumericInput'));
+        assert.ok(clientSrc.includes('inputMode='));
     });
 });
