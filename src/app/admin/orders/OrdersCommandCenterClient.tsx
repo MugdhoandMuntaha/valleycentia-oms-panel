@@ -62,6 +62,7 @@ const STATUS_TABS: StatusTabDef[] = [
     { key: 'courier_hold', label: 'Courier Hold', icon: Truck, color: '#8b5cf6' },
     { key: 'delivered', label: 'Delivered', icon: CheckCircle2, color: '#22c55e' },
     { key: 'partial_delivered', label: 'Partial Delivered', icon: CheckCircle2, color: '#10b981' },
+    { key: 'partial_return', label: 'Partial Return', icon: RotateCcw, color: '#e11d48' },
     { key: 'returning', label: 'Returning', icon: RotateCcw, color: '#f43f5e' },
     { key: 'return_received', label: 'Return Received', icon: CheckCircle2, color: '#e11d48' },
     { key: 'return_missing', label: 'Return Missing', icon: AlertCircle, color: '#be123c' },
@@ -983,6 +984,7 @@ export default function OrdersCommandCenterClient({
             case 'returning':
             case 'return_missing':
                 return { bg: 'var(--color-danger-bg)', color: 'var(--color-danger-text)', border: 'rgba(239, 68, 68, 0.3)' };
+            case 'partial_return':
             case 'return_received':
                 return { bg: 'var(--color-danger-bg)', color: 'var(--color-danger-text)', border: 'rgba(225, 29, 72, 0.3)' };
             case 'pending':
@@ -1543,6 +1545,7 @@ export default function OrdersCommandCenterClient({
                                 <option value="delivered">Delivered</option>
                                 <option value="cancelled">Cancelled</option>
                                 <option value="courier_hold">Courier Hold</option>
+                                <option value="partial_return">Partial Return</option>
                                 <option value="returning">Returning</option>
                                 <option value="return_received">Return Received</option>
                             </select>
@@ -3172,6 +3175,7 @@ export default function OrdersCommandCenterClient({
                                     <option value="scheduled">Scheduled</option>
                                     <option value="courier_hold">Courier Hold</option>
                                     <option value="partial_delivered">Partial Delivered</option>
+                                    <option value="partial_return">Partial Return</option>
                                     <option value="returning">Returning</option>
                                     <option value="return_received">Return Received</option>
                                     <option value="cancelled">Cancelled</option>

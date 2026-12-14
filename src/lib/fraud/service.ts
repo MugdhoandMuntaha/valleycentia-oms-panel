@@ -92,7 +92,7 @@ export async function getCustomerRiskProfile(rawPhone: string, forceRefresh = fa
         const st = (ord.status || '').toLowerCase();
         if (st === 'delivered') stats.deliveredCount++;
         else if (st === 'cancelled') stats.cancelledCount++;
-        else if (st === 'returning' || st === 'return_received') stats.returnedCount++;
+        else if (st === 'returning' || st === 'return_received' || st === 'partial_return') stats.returnedCount++;
         else if (st === 'return_missing') stats.returnMissingCount++;
 
         if (ord.shippingAddressLine1) {

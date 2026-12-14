@@ -43,6 +43,7 @@ export interface PathaoInsightSummary {
     deliveredValue: number;
     collectedAmount: number;
     totalDeliveryFee: number;
+    unpaidReturnFee: number;
     syncedOrdersCount: number;
     updatedOrdersCount: number;
     warehouseName: string | null;
@@ -170,6 +171,7 @@ export function aggregatePathaoOrdersInsight(
     let totalAmount = 0;
     let collectedAmount = 0;
     let totalDeliveryFee = 0;
+    let unpaidReturnFee = 0;
 
     for (const order of orders) {
         const bucket = classifyPathaoOrderBucket({
@@ -186,7 +188,12 @@ export function aggregatePathaoOrdersInsight(
         }
 
         const collVal = Number(order.courier?.collectedAmount ?? 0);
-        if (Number.isFinite(collVal) && collVal > 0) {
+        if (bucket === 'partial_return' || bucket === 'regular_return') {
+            // Partial / Regular Return: customer did NOT receive the order and did NOT pay the return charge
+            if (Number.isFinite(feeVal) && feeVal > 0) {
+                unpaidReturnFee += feeVal;
+            }
+        } else if (Number.isFinite(collVal) && collVal > 0) {
             collectedAmount += collVal;
         } else if (bucket === 'delivered') {
             collectedAmount += safeCod;
@@ -230,6 +237,7 @@ export function aggregatePathaoOrdersInsight(
             deliveredValue: Math.round(amounts.get('delivered') || 0),
             collectedAmount: Math.round(collectedAmount),
             totalDeliveryFee: Math.round(totalDeliveryFee),
+            unpaidReturnFee: Math.round(unpaidReturnFee),
             syncedOrdersCount: meta.syncedOrdersCount || 0,
             updatedOrdersCount: meta.updatedOrdersCount || 0,
             warehouseName: meta.warehouseName ?? null,

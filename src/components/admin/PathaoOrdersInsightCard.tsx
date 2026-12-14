@@ -471,6 +471,11 @@ export function PathaoOrdersInsightCard({ onSyncedUpdates }: PathaoOrdersInsight
                                     </div>
                                     <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 4 }}>
                                         ৳ {b.amount.toLocaleString()}
+                                        {b.key === 'partial_return' && (
+                                            <span style={{ display: 'block', fontSize: 10, color: '#e11d48', fontWeight: 600, marginTop: 2 }}>
+                                                Unreceived • ৳0 paid
+                                            </span>
+                                        )}
                                     </div>
                                 </div>
                             ))}
@@ -493,7 +498,7 @@ export function PathaoOrdersInsightCard({ onSyncedUpdates }: PathaoOrdersInsight
                             {
                                 label: 'Return Rate',
                                 value: `${summary?.returnRatePct ?? 0}%`,
-                                sub: 'Regular + Paid + Partial returns',
+                                sub: 'Partial Return = unreceived & unpaid return fee',
                             },
                             {
                                 label: 'Delivered Value',
@@ -508,7 +513,7 @@ export function PathaoOrdersInsightCard({ onSyncedUpdates }: PathaoOrdersInsight
                             {
                                 label: 'Pathao Delivery Fees',
                                 value: `৳ ${(summary?.totalDeliveryFee ?? 0).toLocaleString()}`,
-                                sub: 'Total shipping charges on range',
+                                sub: `Absorbed unpaid returns: ৳ ${(summary?.unpaidReturnFee ?? 0).toLocaleString()}`,
                             },
                             {
                                 label: 'Pathao Store / Hub',

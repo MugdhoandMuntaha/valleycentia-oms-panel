@@ -10,6 +10,9 @@ export function normalizeSteadfastStatus(raw: string): NormalizedCourierStatus {
     if (s.includes('delivered') && !s.includes('partial') && !s.includes('return')) {
         return { rawStatus: raw, internalCourierStatus: 'delivered', suggestedOrderStatus: 'delivered' };
     }
+    if (s.includes('partial') && s.includes('return')) {
+        return { rawStatus: raw, internalCourierStatus: 'partial_return', suggestedOrderStatus: 'partial_return' };
+    }
     if (s.includes('partial')) {
         return { rawStatus: raw, internalCourierStatus: 'partial_delivered', suggestedOrderStatus: 'partial_delivered' };
     }

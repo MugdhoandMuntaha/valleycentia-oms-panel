@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
     await connectToDatabase();
 
     // 2. Find eligible orders (in active transit states with consignmentId, oldest synced first)
-    const activeStatuses = ['shipped', 'in_transit', 'courier_hold', 'returning'];
+    const activeStatuses = ['shipped', 'in_transit', 'courier_hold', 'partial_return', 'returning'];
     const orders = await Order.find({
         isDeleted: { $ne: true },
         status: { $in: activeStatuses },

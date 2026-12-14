@@ -17,6 +17,7 @@ const ACTIVE_SYNC_STATUSES = new Set([
     'shipped',
     'in_transit',
     'courier_hold',
+    'partial_return',
     'returning',
 ]);
 

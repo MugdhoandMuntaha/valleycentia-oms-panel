@@ -50,7 +50,7 @@ export default function SalesAnalyticsPage() {
 
     // Calculate aggregated overall stats
     const totalSalesVolume = statusReport
-        .filter(s => !s.status.toLowerCase().includes('cancelled'))
+        .filter(s => !s.status.toLowerCase().includes('cancelled') && !s.status.toLowerCase().includes('return'))
         .reduce((sum, s) => sum + s.revenue, 0);
     const totalOrdersCount = statusReport.reduce((sum, s) => sum + s.count, 0);
     const confirmedData = statusReport.find(s => s.status.includes('Confirmed')) || { revenue: 0, count: 0 };

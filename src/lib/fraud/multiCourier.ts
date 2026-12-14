@@ -206,7 +206,7 @@ export async function getMultiCourierHistory(rawPhone: string): Promise<MultiCou
         const st = (ord.status || '').toLowerCase();
         if (st === 'delivered') internalDelivered++;
         else if (st === 'cancelled') internalCancelled++;
-        else if (st === 'returning' || st === 'return_received' || st === 'return_missing') internalReturned++;
+        else if (st === 'returning' || st === 'return_received' || st === 'return_missing' || st === 'partial_return') internalReturned++;
     }
 
     const internalTotal = pastOrders.length;

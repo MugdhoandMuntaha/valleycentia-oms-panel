@@ -838,6 +838,7 @@ export async function getOrderStatusCounts(
         courier_hold: 0,
         delivered: 0,
         partial_delivered: 0,
+        partial_return: 0,
         returning: 0,
         return_received: 0,
         return_missing: 0,
@@ -1564,7 +1565,7 @@ export async function getAdminOrderStats(): Promise<AdminOrderStats> {
         const allOrders = await Order.find({ isDeleted: { $ne: true } }).lean();
         const rawOrders = allOrders as unknown as RawOrderDoc[];
 
-        const nonRevenueStatuses = new Set(['cancelled', 'failed', 'incomplete', 'refunded', 'returned', 'return_received']);
+        const nonRevenueStatuses = new Set(['cancelled', 'failed', 'incomplete', 'refunded', 'returned', 'return_received', 'return_missing', 'returning', 'partial_return']);
         const totalRevenue = rawOrders
             .filter(o =>
                 !nonRevenueStatuses.has((o.status || '').toLowerCase()) &&
@@ -1781,6 +1782,9 @@ export async function getAdminSalesAnalytics(): Promise<SalesAnalyticsReport> {
             'refunded',
             'returned',
             'return_received',
+            'return_missing',
+            'returning',
+            'partial_return',
             'failed',
         ]);
         const toIsoDateKey = (dt: Date) =>
@@ -1801,6 +1805,7 @@ export async function getAdminSalesAnalytics(): Promise<SalesAnalyticsReport> {
         const statusMap: Record<string, { revenue: number; count: number }> = {
             'confirmed': { revenue: 0, count: 0 },
             'cancelled': { revenue: 0, count: 0 },
+            'returned': { revenue: 0, count: 0 },
             'pending': { revenue: 0, count: 0 },
             'other': { revenue: 0, count: 0 },
         };
@@ -1841,6 +1846,9 @@ export async function getAdminSalesAnalytics(): Promise<SalesAnalyticsReport> {
             } else if (status === 'cancelled') {
                 statusMap['cancelled'].revenue += revenue;
                 statusMap['cancelled'].count += 1;
+            } else if (status === 'partial_return' || status === 'returning' || status === 'returned' || status === 'return_received' || status === 'return_missing' || status === 'refunded') {
+                statusMap['returned'].revenue += revenue;
+                statusMap['returned'].count += 1;
             } else if (status === 'pending') {
                 statusMap['pending'].revenue += revenue;
                 statusMap['pending'].count += 1;
@@ -1866,6 +1874,7 @@ export async function getAdminSalesAnalytics(): Promise<SalesAnalyticsReport> {
             let label = 'Other';
             if (status === 'confirmed') label = 'Confirmed / Fulfilled';
             else if (status === 'cancelled') label = 'Cancelled';
+            else if (status === 'returned') label = 'Returned / Partial Return';
             else if (status === 'pending') label = 'Pending Approval';
 
             return {
@@ -4013,7 +4022,7 @@ export async function getCourierShipments(rawParams: GetCourierShipmentsParams =
             $or: [
                 { 'courier.consignmentId': { $ne: null, $exists: true } },
                 { 'courier.provider': { $ne: null, $exists: true } },
-                { status: { $in: ['confirmed', 'processing', 'shipped', 'delivered', 'partial_delivered', 'returning', 'return_received'] } },
+                { status: { $in: ['confirmed', 'processing', 'shipped', 'delivered', 'partial_delivered', 'partial_return', 'returning', 'return_received'] } },
             ],
         },
     ];
@@ -4051,8 +4060,8 @@ export async function getCourierShipments(rawParams: GetCourierShipmentsParams =
             case 'returning':
                 andGroups.push({
                     $or: [
-                        { 'courier.status': { $in: ['returning', 'return_received', 'cancelled'] } },
-                        { status: { $in: ['returning', 'return_received'] } },
+                        { 'courier.status': { $in: ['returning', 'return_received', 'partial_return', 'cancelled'] } },
+                        { status: { $in: ['returning', 'return_received', 'partial_return'] } },
                     ],
                 });
                 break;
@@ -4133,8 +4142,8 @@ export async function getCourierShipments(rawParams: GetCourierShipmentsParams =
         Order.countDocuments({
             isDeleted: { $ne: true },
             $or: [
-                { 'courier.status': { $in: ['returning', 'return_received', 'cancelled'] } },
-                { status: { $in: ['returning', 'return_received'] } },
+                { 'courier.status': { $in: ['returning', 'return_received', 'partial_return', 'cancelled'] } },
+                { status: { $in: ['returning', 'return_received', 'partial_return'] } },
             ],
         }),
         Order.countDocuments({ isDeleted: { $ne: true }, 'courier.needsReview': true }),

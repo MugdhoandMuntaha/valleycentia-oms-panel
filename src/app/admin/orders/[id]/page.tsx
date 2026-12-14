@@ -328,6 +328,8 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
                 return { bg: 'rgba(6, 182, 212, 0.1)', color: '#06b6d4', label: 'Scheduled', icon: Calendar };
             case 'pending':
                 return { bg: 'rgba(245, 158, 11, 0.12)', color: '#f59e0b', label: 'Pending', icon: Clock };
+            case 'partial_return':
+                return { bg: 'rgba(225, 29, 72, 0.12)', color: '#e11d48', label: 'Partial Return', icon: AlertCircle };
             case 'returning':
             case 'return_received':
             case 'return_missing':
@@ -601,6 +603,24 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
                             </div>
                             <p style={{ fontSize: 13, color: 'var(--color-text-primary)', margin: 0, lineHeight: 1.5 }}>
                                 <strong>Reason:</strong> {order.cancellation_reason || 'No cancellation reason recorded.'}
+                            </p>
+                        </div>
+                    )}
+
+                    {/* Partial Return Explanation Panel */}
+                    {order.status === 'partial_return' && (
+                        <div style={{
+                            ...panelStyle,
+                            border: '1px solid rgba(225, 29, 72, 0.4)',
+                            background: 'rgba(225, 29, 72, 0.08)',
+                        }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+                                <h3 style={{ ...panelTitleStyle, margin: 0, display: 'flex', alignItems: 'center', gap: 6, color: '#e11d48' }}>
+                                    <AlertCircle size={15} /> Partial Return
+                                </h3>
+                            </div>
+                            <p style={{ fontSize: 13, color: 'var(--color-text-primary)', margin: 0, lineHeight: 1.5 }}>
+                                Customer did not receive the order and did not pay the return charge (৳0 collected; return fee absorbed by ValleyCentia).
                             </p>
                         </div>
                     )}
@@ -898,6 +918,7 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
                                                 { target: 'shipped', label: 'Mark Shipped', color: '#6366f1', bg: 'rgba(99, 102, 241, 0.14)', border: 'rgba(99, 102, 241, 0.4)' },
                                                 { target: 'in_transit', label: 'Mark In Transit', color: '#818cf8', bg: 'rgba(129, 140, 248, 0.14)', border: 'rgba(129, 140, 248, 0.4)' },
                                                 { target: 'delivered', label: 'Mark Delivered', color: '#22c55e', bg: 'rgba(34, 197, 94, 0.14)', border: 'rgba(34, 197, 94, 0.4)' },
+                                                { target: 'partial_return', label: 'Mark Partial Return', color: '#e11d48', bg: 'rgba(225, 29, 72, 0.14)', border: 'rgba(225, 29, 72, 0.4)' },
                                                 { target: 'on_hold', label: 'Put On Hold', color: '#f97316', bg: 'rgba(249, 115, 22, 0.14)', border: 'rgba(249, 115, 22, 0.4)' },
                                                 { target: 'cancelled', label: 'Cancel Order', color: '#ef4444', bg: 'rgba(239, 68, 68, 0.14)', border: 'rgba(239, 68, 68, 0.4)' },
                                             ];

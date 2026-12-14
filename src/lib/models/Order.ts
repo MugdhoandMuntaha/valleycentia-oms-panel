@@ -180,6 +180,7 @@ const OrderSchema = new Schema<IOrder>(
                 'scheduled',
                 'courier_hold',
                 'partial_delivered',
+                'partial_return',
                 'returning',
                 'return_received',
                 'return_missing',

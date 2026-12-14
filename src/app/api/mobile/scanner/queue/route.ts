@@ -49,7 +49,7 @@ export async function GET(req: Request) {
             }),
             Order.countDocuments({
                 isDeleted: { $ne: true },
-                status: { $in: ['returning', 'courier_hold', 'return_requested'] },
+                status: { $in: ['returning', 'partial_return', 'courier_hold', 'return_requested'] },
             }),
         ]);
 

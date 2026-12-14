@@ -1320,11 +1320,15 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                         </div>
 
                                         <div>
-                                            <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
+                                            <label
+                                                title="Merchant-absorbed return charge when customer refuses / partial-returns without paying"
+                                                style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}
+                                            >
                                                 {hasMixedPointReturns ? 'Return Cost (৳/u • blended)' : 'Return Cost (৳/u)'}
                                             </label>
                                             <NumericInput
                                                 value={displayedReturnPerUnit}
+                                                title="Merchant-absorbed return charge when customer refuses / partial-returns without paying"
                                                 onValueChange={(val) =>
                                                     setCalcDispatchPoints((prev) =>
                                                         prev.map((pt) => ({ ...pt, returnCost: val }))

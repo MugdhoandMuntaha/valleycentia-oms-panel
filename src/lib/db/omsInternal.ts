@@ -360,7 +360,7 @@ export async function updateOrderStatusInternal(
             }
         }
 
-        if (targetStatus === 'cancelled' || targetStatus === 'return_received' || targetStatus === 'refunded') {
+        if (targetStatus === 'cancelled' || targetStatus === 'partial_return' || targetStatus === 'return_received' || targetStatus === 'refunded') {
             if (updatedOrd.userId) {
                 try {
                     await reverseOrderRewardsIdempotently(
@@ -678,7 +678,7 @@ export async function undoOrderStatusInternal(
                 }).catch(rErr => console.error('[OMS Undo Rewards] Failed to remove earned points:', rErr));
             }
 
-            if (expectedNew === 'cancelled' || expectedNew === 'return_received' || expectedNew === 'refunded') {
+            if (expectedNew === 'cancelled' || expectedNew === 'partial_return' || expectedNew === 'return_received' || expectedNew === 'refunded') {
                 await RewardTransaction.deleteMany({
                     orderId: String(updatedOrd._id),
                     type: 'reverse',
@@ -777,6 +777,7 @@ export async function syncCourierStatusInternal(orderIds: string[]): Promise<Int
                 'in_transit',
                 'delivered',
                 'partial_delivered',
+                'partial_return',
                 'courier_hold',
                 'returning',
             ]);

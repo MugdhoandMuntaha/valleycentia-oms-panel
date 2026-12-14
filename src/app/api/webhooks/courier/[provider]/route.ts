@@ -163,6 +163,7 @@ export async function POST(
         'in_transit',
         'delivered',
         'partial_delivered',
+        'partial_return',
         'courier_hold',
         'returning',
     ]);

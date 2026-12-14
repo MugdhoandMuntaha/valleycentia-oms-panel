@@ -21,6 +21,7 @@ test('classifyPathaoOrderBucket maps all 8 Pathao order insight categories accur
     assert.equal(classifyPathaoOrderBucket({ rawStatus: 'Return', orderStatus: 'returning' }), 'regular_return');
     assert.equal(classifyPathaoOrderBucket({ rawStatus: 'Returned', orderStatus: 'return_received' }), 'regular_return');
     assert.equal(classifyPathaoOrderBucket({ rawStatus: 'Paid_Return', orderStatus: 'returning' }), 'paid_return');
+    assert.equal(classifyPathaoOrderBucket({ rawStatus: 'Partial_Return', orderStatus: 'partial_return' }), 'partial_return');
     assert.equal(classifyPathaoOrderBucket({ rawStatus: 'Partial_Delivery', orderStatus: 'partial_delivered' }), 'partial_return');
     assert.equal(classifyPathaoOrderBucket({ rawStatus: 'Exchange', orderStatus: 'in_transit' }), 'exchange');
     assert.equal(classifyPathaoOrderBucket({ rawStatus: 'Cancelled', orderStatus: 'cancelled' }), 'others');
@@ -67,6 +68,12 @@ test('aggregatePathaoOrdersInsight computes accurate totals for empty and mixed 
                 shippingCost: 60,
                 courier: { rawStatus: 'Return', status: 'returning', codAmount: 500, courierCharge: 60 },
             },
+            {
+                status: 'partial_return',
+                total: 1200,
+                shippingCost: 70,
+                courier: { rawStatus: 'Partial_Return', status: 'partial_return', codAmount: 1200, collectedAmount: 0, courierCharge: 70 },
+            },
         ],
         {
             range: '30d',
@@ -79,14 +86,16 @@ test('aggregatePathaoOrdersInsight computes accurate totals for empty and mixed 
         }
     );
 
-    assert.equal(mixed.totalOrders, 4);
-    assert.equal(mixed.totalAmount, 5000);
-    assert.equal(mixed.summary.deliveryRatePct, 25);
-    assert.equal(mixed.summary.returnRatePct, 25);
+    assert.equal(mixed.totalOrders, 5);
+    assert.equal(mixed.totalAmount, 6200);
+    assert.equal(mixed.summary.deliveryRatePct, 20);
+    assert.equal(mixed.summary.returnRatePct, 40);
     assert.equal(mixed.summary.deliveredValue, 1500);
     assert.equal(mixed.summary.activeValue, 2000);
+    // Partial Return & Regular Return: ৳0 collected (unreceived & return charge unpaid)
     assert.equal(mixed.summary.collectedAmount, 1500);
-    assert.equal(mixed.summary.totalDeliveryFee, 290);
+    assert.equal(mixed.summary.totalDeliveryFee, 360);
+    assert.equal(mixed.summary.unpaidReturnFee, 130);
 });
 
 test('resolveInsightDateCutoff handles all ranges properly', () => {
