@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
     ArrowLeft, Loader2, CheckCircle2, AlertCircle, Clock, Truck, ShieldAlert,
-    User, Calendar, CreditCard, MapPin, Tag, Edit3, Send, Check, AlertTriangle, Printer,
+    User, Calendar, Edit3, Send, Check, AlertTriangle, Printer,
     ExternalLink, RefreshCw, ChevronDown, ChevronUp, Copy, MessageSquare, Bell
 } from 'lucide-react';
 import {
@@ -17,6 +17,7 @@ import {
 } from '@/lib/db/omsQueries';
 import type { StatusUndoDescriptor } from '@/lib/constants/statusUndo';
 import { StatusUndoToast } from '@/components/admin/StatusUndoToast';
+import OmsOrderInvoice from '@/components/admin/OmsOrderInvoice';
 import { VALID_ORDER_TRANSITIONS } from '@/lib/constants/orderTransitions';
 
 export default function AdminOrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -367,7 +368,7 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
     return (
         <div style={{ paddingBottom: 80 }}>
             {/* Back to list */}
-            <Link href="/admin/orders" style={{
+            <Link className="no-print" href="/admin/orders" style={{
                 display: 'inline-flex', alignItems: 'center', gap: 6,
                 color: 'var(--color-text-secondary)', textDecoration: 'none',
                 fontSize: 13, fontWeight: 600, marginBottom: 20, transition: 'color var(--transition-fast)'
@@ -377,7 +378,7 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
 
             {/* Flash Messages */}
             {msg && (
-                <div style={{
+                <div className="no-print" style={{
                     padding: '12px 16px', borderRadius: 8, marginBottom: 20, fontSize: 13, fontWeight: 500,
                     display: 'flex', alignItems: 'center', gap: 8,
                     background: msg.type === 'ok' ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)',
@@ -389,7 +390,7 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
             )}
 
             {/* Title Block */}
-            <div style={{
+            <div className="no-print" style={{
                 display: 'flex', flexWrap: 'wrap', gap: 16, justifyContent: 'space-between',
                 alignItems: 'center', marginBottom: 28, borderBottom: '1px solid var(--color-border)',
                 paddingBottom: 24
@@ -497,7 +498,7 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
                     { key: 'delivered', label: 'Delivered', done: !isCancelled && (currentIdx >= 5 || histSet.has('delivered')), cancel: false },
                 ];
                 return (
-                    <div style={{ ...panelStyle, marginBottom: 24, padding: '16px 20px' }}>
+                    <div className="no-print" style={{ ...panelStyle, marginBottom: 24, padding: '16px 20px' }}>
                         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, justifyContent: 'space-between' }}>
                             {pipeline.map((stage, idx) => (
                                 <React.Fragment key={stage.key}>
@@ -531,118 +532,15 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
             })()}
 
             {/* Layout Grid */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 320px', gap: 24, alignItems: 'start' }}>
+            <div className="order-detail-layout-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 320px', gap: 24, alignItems: 'start' }}>
                 
-                {/* Left Area (Order Items + Shipping details) */}
+                {/* Left Area (Embedded Order Invoice + Additional Info) */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-                    
-                    {/* Order Items Box */}
-                    <div style={panelStyle}>
-                        <h3 style={panelTitleStyle}>Order Items ({order.order_items.length})</h3>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                            {order.order_items.map((item) => (
-                                <div key={item.id} style={{
-                                    display: 'flex', gap: 16, alignItems: 'center',
-                                    borderBottom: '1px solid var(--color-border)', paddingBottom: 16,
-                                }}>
-                                    {/* Product image preview */}
-                                    <div style={{
-                                        width: 54, height: 54, background: 'var(--color-bg-tertiary)',
-                                        border: '1px solid var(--color-border)', borderRadius: 6,
-                                        overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0
-                                    }}>
-                                        <img src={item.product_image || '/no-image.svg'} alt={item.product_name} style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
-                                    </div>
-                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                        <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--color-text-primary)', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                            {item.product_name}
-                                        </span>
-                                        <div style={{ display: 'flex', gap: 12, fontSize: 12, color: 'var(--color-text-muted)', marginTop: 4 }}>
-                                            {item.size_label && (
-                                                <span>Size: <strong style={{ color: 'var(--color-text-secondary)' }}>{item.size_label}</strong></span>
-                                            )}
-                                            <span>Qty: <strong style={{ color: 'var(--color-text-secondary)' }}>{item.quantity}</strong></span>
-                                        </div>
-                                    </div>
-                                    <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                                        <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--color-text-primary)' }}>
-                                            ৳{item.total_price.toLocaleString()}
-                                        </div>
-                                        <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                                            ৳{item.unit_price} each
-                                        </div>
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
-
-                        {/* Totals Summary */}
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 20, background: 'var(--color-bg-tertiary)', padding: 16, borderRadius: 'var(--radius-md)' }}>
-                            <div style={summaryRowStyle}>
-                                <span>Subtotal</span>
-                                <span>৳{order.subtotal.toLocaleString()}</span>
-                            </div>
-                            {order.discount_amount > 0 && (
-                                <div style={{ ...summaryRowStyle, color: '#ef4444' }}>
-                                    <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><Tag size={12} /> Discount ({order.coupon_code || 'Coupon'})</span>
-                                    <span>-৳{order.discount_amount.toLocaleString()}</span>
-                                </div>
-                            )}
-                            <div style={summaryRowStyle}>
-                                <span>Shipping Fees</span>
-                                <span>৳{order.shipping_cost.toLocaleString()}</span>
-                            </div>
-                            <div style={summaryRowStyle}>
-                                <span>Tax</span>
-                                <span>৳{order.tax.toLocaleString()}</span>
-                            </div>
-                            <div style={{ ...summaryRowStyle, borderTop: '1px solid var(--color-border)', paddingTop: 10, fontWeight: 800, fontSize: 16, color: 'var(--color-text-primary)' }}>
-                                <span>Total Paid</span>
-                                <span style={{ color: 'var(--color-accent)' }}>৳{order.total.toLocaleString()} {order.currency}</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    {/* Delivery & Shipping Info */}
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>
-                        
-                        <div style={panelStyle}>
-                            <h3 style={{ ...panelTitleStyle, display: 'flex', alignItems: 'center', gap: 6 }}><MapPin size={16} /> Shipping Details</h3>
-                            <div style={{ fontSize: 13, color: 'var(--color-text-secondary)', lineHeight: 1.6 }}>
-                                <strong style={{ color: 'var(--color-text-primary)', display: 'block', fontSize: 14, marginBottom: 6 }}>
-                                    {order.shipping_name || 'N/A'}
-                                </strong>
-                                {order.shipping_address_line_1 && <div>{order.shipping_address_line_1}</div>}
-                                {order.shipping_address_line_2 && <div>{order.shipping_address_line_2}</div>}
-                                <div>{order.shipping_city}, {order.shipping_state || ''} {order.shipping_postal_code || ''}</div>
-                                <div>{order.shipping_country}</div>
-                                <div style={{ marginTop: 10, borderTop: '1px solid var(--color-border)', paddingTop: 10 }}>
-                                    <strong>Phone:</strong> {order.shipping_phone || 'N/A'}
-                                </div>
-                            </div>
-                        </div>
-
-                        <div style={panelStyle}>
-                            <h3 style={{ ...panelTitleStyle, display: 'flex', alignItems: 'center', gap: 6 }}><CreditCard size={16} /> Billing Details</h3>
-                            <div style={{ fontSize: 13, color: 'var(--color-text-secondary)', lineHeight: 1.6 }}>
-                                <strong style={{ color: 'var(--color-text-primary)', display: 'block', fontSize: 14, marginBottom: 6 }}>
-                                    {order.billing_name || 'N/A'}
-                                </strong>
-                                {order.billing_address_line_1 && <div>{order.billing_address_line_1}</div>}
-                                {order.billing_address_line_2 && <div>{order.billing_address_line_2}</div>}
-                                <div>{order.billing_city}, {order.billing_state || ''} {order.billing_postal_code || ''}</div>
-                                <div>{order.billing_country}</div>
-                                <div style={{ marginTop: 10, borderTop: '1px solid var(--color-border)', paddingTop: 10 }}>
-                                    <strong>Payment Method:</strong> {order.payment_method?.toUpperCase() || 'N/A'}
-                                </div>
-                            </div>
-                        </div>
-
-                    </div>
+                    <OmsOrderInvoice order={order} mode="embedded" />
 
                     {/* Order Notes / Extra Details */}
                     {(order.notes || order.transaction_id) && (
-                        <div style={panelStyle}>
+                        <div className="no-print" style={panelStyle}>
                             <h3 style={panelTitleStyle}>Additional Information</h3>
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 13 }}>
                                 {order.transaction_id && (
@@ -668,7 +566,7 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
                 </div>
 
                 {/* Right Area (Order modifiers / Timeline) */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+                <div className="no-print" style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
 
                     {/* Cancelled Order Reason Panel */}
                     {order.status === 'cancelled' && (
@@ -1227,13 +1125,6 @@ const panelTitleStyle: React.CSSProperties = {
     borderBottom: '1px solid var(--color-border)',
     paddingBottom: 10,
     color: 'var(--color-text-primary)',
-};
-
-const summaryRowStyle: React.CSSProperties = {
-    display: 'flex',
-    justifyContent: 'space-between',
-    fontSize: 13,
-    color: 'var(--color-text-secondary)',
 };
 
 const labelStyle: React.CSSProperties = {

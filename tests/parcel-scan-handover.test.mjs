@@ -401,8 +401,16 @@ test('Parcel QR Scanning, Courier Handover & Return Intake', async (t) => {
             path.join(process.cwd(), 'src/components/admin/InvoiceBarcode.tsx'),
             'utf8'
         );
+        const sharedInvoiceComponent = fs.readFileSync(
+            path.join(process.cwd(), 'src/components/admin/OmsOrderInvoice.tsx'),
+            'utf8'
+        );
         const singleInvoicePage = fs.readFileSync(
             path.join(process.cwd(), 'src/app/admin/orders/[id]/invoice/page.tsx'),
+            'utf8'
+        );
+        const orderDetailPage = fs.readFileSync(
+            path.join(process.cwd(), 'src/app/admin/orders/[id]/page.tsx'),
             'utf8'
         );
         const batchPrintPage = fs.readFileSync(
@@ -414,11 +422,22 @@ test('Parcel QR Scanning, Courier Handover & Return Intake', async (t) => {
         assert.match(barcodeComponent, /format:\s*'CODE128'/);
         assert.match(barcodeComponent, /\.replace\(\/\^#\/,\s*''\)/);
 
-        for (const pageSrc of [singleInvoicePage, batchPrintPage]) {
+        for (const pageSrc of [sharedInvoiceComponent, batchPrintPage]) {
             assert.match(pageSrc, /InvoiceBarcode/);
             assert.match(pageSrc, /value=\{order\.order_number\}/);
             assert.match(pageSrc, /value=\{order\.courier\.consignmentId\}/);
         }
+
+        assert.match(singleInvoicePage, /OmsOrderInvoice/);
+        assert.match(singleInvoicePage, /mode="standalone"/);
+
+        assert.match(orderDetailPage, /OmsOrderInvoice/);
+        assert.match(orderDetailPage, /<OmsOrderInvoice order=\{order\} mode="embedded" \/>/);
+        assert.equal(orderDetailPage.includes('Order Items ('), false);
+        assert.equal(orderDetailPage.includes('Shipping Details'), false);
+        assert.equal(orderDetailPage.includes('Billing Details'), false);
+        assert.match(orderDetailPage, /Additional Information/);
+        assert.match(orderDetailPage, /Courier Logistics/);
     });
 
     await t.test('Live mobile sync reconciles processing queue and handover batch in real time', () => {
