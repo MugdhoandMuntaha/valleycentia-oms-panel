@@ -4,15 +4,23 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import {
     QrCode, ScanLine, Truck, RotateCcw, AlertTriangle, CheckCircle2,
-    X, Printer, Loader2, ArrowLeft, RefreshCw, Volume2, VolumeX, ShieldAlert
+    X, Printer, Loader2, ArrowLeft, RefreshCw, Volume2, VolumeX, ShieldAlert, Search
 } from 'lucide-react';
 import {
     scanParcelLookup, handoverParcelScan, linkAndHandoverParcelScan, returnIntakeScan,
-    flagMissingReturns, AdminOrderListItem, ExpectedReturnItem
+    flagMissingReturns, getProcessingOrdersForScan, AdminOrderListItem, ExpectedReturnItem
 } from '@/lib/db/omsQueries';
+import {
+    ProcessingScanOrderItem,
+    computeProcessingScanProgress,
+    markProcessingOrderScanned,
+    mergeRefreshedProcessingOrders,
+    filterProcessingQueue,
+} from '@/lib/couriers/scanQueue';
 
 interface ParcelScanClientProps {
     initialExpectedReturns: ExpectedReturnItem[];
+    initialProcessingOrders?: ProcessingScanOrderItem[];
 }
 
 interface ScannedHandoverItem {
@@ -22,7 +30,10 @@ interface ScannedHandoverItem {
     alreadyShipped?: boolean;
 }
 
-export default function ParcelScanClient({ initialExpectedReturns }: ParcelScanClientProps) {
+export default function ParcelScanClient({
+    initialExpectedReturns,
+    initialProcessingOrders = [],
+}: ParcelScanClientProps) {
     const [mode, setMode] = useState<'handover' | 'return'>('handover');
     const [courierProvider, setCourierProvider] = useState<string>('pathao');
 
@@ -34,7 +45,11 @@ export default function ParcelScanClient({ initialExpectedReturns }: ParcelScanC
     const [unmatchedConsignmentCode, setUnmatchedConsignmentCode] = useState<string | null>(null);
     const [linkOrderNumberInput, setLinkOrderNumberInput] = useState('');
 
-    // Handover batch
+    // Processing queue & Handover batch
+    const [processingOrders, setProcessingOrders] = useState<ProcessingScanOrderItem[]>(initialProcessingOrders);
+    const [queueFilter, setQueueFilter] = useState<'all' | 'left' | 'scanned'>('all');
+    const [queueSearch, setQueueSearch] = useState('');
+    const [refreshingQueue, setRefreshingQueue] = useState(false);
     const [handoverBatch, setHandoverBatch] = useState<ScannedHandoverItem[]>([]);
 
     // Returns intake state
@@ -159,29 +174,35 @@ export default function ParcelScanClient({ initialExpectedReturns }: ParcelScanC
                         text: handoverRes.error || `Failed to handover order #${foundOrder.order_number}`
                     });
                 } else if (handoverRes.alreadyShipped) {
+                    const scannedAt = new Date().toLocaleTimeString();
+                    const resolvedOrder = handoverRes.order || foundOrder;
                     playChime('warning');
                     setLastScanMessage({
                         type: 'warning',
                         text: `⚠️ Order #${foundOrder.order_number} was ALREADY handed over/shipped earlier.`
                     });
+                    setProcessingOrders(prev => markProcessingOrderScanned(prev, resolvedOrder, scannedAt));
                     // Still add to batch if not already present
                     if (!handoverBatch.some(item => item.order.id === foundOrder.id)) {
                         setHandoverBatch(prev => [{
-                            order: handoverRes.order || foundOrder,
-                            scannedAt: new Date().toLocaleTimeString(),
+                            order: resolvedOrder,
+                            scannedAt,
                             courier: effectiveCourier,
                             alreadyShipped: true
                         }, ...prev]);
                     }
                 } else {
+                    const scannedAt = new Date().toLocaleTimeString();
+                    const resolvedOrder = handoverRes.order || foundOrder;
                     playChime('success');
                     setLastScanMessage({
                         type: 'success',
                         text: `✓ Handed over order #${foundOrder.order_number} to ${effectiveCourier.toUpperCase()}`
                     });
+                    setProcessingOrders(prev => markProcessingOrderScanned(prev, resolvedOrder, scannedAt));
                     setHandoverBatch(prev => [{
-                        order: handoverRes.order || foundOrder,
-                        scannedAt: new Date().toLocaleTimeString(),
+                        order: resolvedOrder,
+                        scannedAt,
                         courier: effectiveCourier,
                     }, ...prev.filter(i => i.order.id !== foundOrder.id)]);
                 }
@@ -253,7 +274,25 @@ export default function ParcelScanClient({ initialExpectedReturns }: ParcelScanC
         }
     };
 
-    // Calculate Handover Batch Totals
+    const handleRefreshProcessingQueue = async () => {
+        if (refreshingQueue) return;
+        setRefreshingQueue(true);
+        try {
+            const fresh = await getProcessingOrdersForScan();
+            setProcessingOrders(prev => mergeRefreshedProcessingOrders(prev, fresh));
+        } catch (err: unknown) {
+            setLastScanMessage({
+                type: 'error',
+                text: err instanceof Error ? err.message : 'Failed to refresh processing orders.',
+            });
+        } finally {
+            setRefreshingQueue(false);
+        }
+    };
+
+    // Calculate Processing Queue & Handover Batch Totals
+    const progress = computeProcessingScanProgress(processingOrders);
+    const filteredProcessingOrders = filterProcessingQueue(processingOrders, queueFilter, queueSearch);
     const totalHandoverCod = handoverBatch.reduce((sum, item) => sum + (item.order.total || 0), 0);
     const uniqueBatchIds = Array.from(new Set(handoverBatch.map(item => item.order.id)));
 
@@ -318,13 +357,23 @@ export default function ParcelScanClient({ initialExpectedReturns }: ParcelScanC
                 >
                     <Truck size={16} />
                     <span>Courier Handover (Outbound Dispatch)</span>
+                    {progress.total > 0 && (
+                        <span style={{
+                            padding: '2px 8px', borderRadius: 'var(--radius-full)',
+                            fontSize: 11, fontWeight: 800,
+                            background: progress.left > 0 ? 'rgba(245, 158, 11, 0.2)' : 'rgba(34, 197, 94, 0.2)',
+                            color: progress.left > 0 ? '#f59e0b' : '#22c55e'
+                        }}>
+                            {progress.left} left
+                        </span>
+                    )}
                     {handoverBatch.length > 0 && (
                         <span style={{
                             padding: '2px 8px', borderRadius: 'var(--radius-full)',
                             fontSize: 11, fontWeight: 800,
                             background: 'var(--color-accent)', color: '#0a0a0b'
                         }}>
-                            {handoverBatch.length}
+                            {handoverBatch.length} scanned
                         </span>
                     )}
                 </button>
@@ -496,6 +545,7 @@ export default function ParcelScanClient({ initialExpectedReturns }: ParcelScanC
                                 } else {
                                     const updatedOrder = res.order;
                                     const effectiveCourier = updatedOrder.courier?.provider || courierProvider;
+                                    const scannedAt = new Date().toLocaleTimeString();
                                     playChime(res.alreadyShipped ? 'warning' : 'success');
                                     setLastScanMessage({
                                         type: res.alreadyShipped ? 'warning' : 'success',
@@ -503,9 +553,10 @@ export default function ParcelScanClient({ initialExpectedReturns }: ParcelScanC
                                             ? `⚠️ Linked ${unmatchedConsignmentCode} to Order #${updatedOrder.order_number} (already shipped).`
                                             : `✓ Linked POS/Consignment ${unmatchedConsignmentCode} & marked Order #${updatedOrder.order_number} as Shipped (${effectiveCourier.toUpperCase()}).`,
                                     });
+                                    setProcessingOrders(prev => markProcessingOrderScanned(prev, updatedOrder, scannedAt));
                                     setHandoverBatch(prev => [{
                                         order: updatedOrder,
-                                        scannedAt: new Date().toLocaleTimeString(),
+                                        scannedAt,
                                         courier: effectiveCourier,
                                         alreadyShipped: res.alreadyShipped,
                                     }, ...prev.filter(i => i.order.id !== updatedOrder.id)]);
@@ -597,55 +648,306 @@ export default function ParcelScanClient({ initialExpectedReturns }: ParcelScanC
             {/* MODE 1: COURIER HANDOVER CONTENT */}
             {mode === 'handover' && (
                 <div>
-                    {/* Batch Summary Strip */}
+                    {/* Batch & Processing Progress Summary Strip */}
                     <div style={{
-                        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                         padding: '14px 18px', borderRadius: 'var(--radius-lg)',
                         background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)',
                         marginBottom: 16
                     }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 20 }}>
-                            <div>
-                                <span style={{ fontSize: 11, color: 'var(--color-text-muted)', display: 'block' }}>BATCH PARCELS</span>
-                                <strong style={{ fontSize: 18, color: 'var(--color-text-primary)' }}>{handoverBatch.length}</strong>
+                        <div style={{
+                            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                            flexWrap: 'wrap', gap: 16
+                        }}>
+                            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 20 }}>
+                                <div>
+                                    <span style={{ fontSize: 11, color: 'var(--color-text-muted)', display: 'block' }}>PROCESSING ORDERS</span>
+                                    <strong style={{ fontSize: 18, color: 'var(--color-text-primary)' }}>{progress.total}</strong>
+                                </div>
+                                <div style={{ borderLeft: '1px solid var(--color-border)', paddingLeft: 20 }}>
+                                    <span style={{ fontSize: 11, color: 'var(--color-text-muted)', display: 'block' }}>SCANNED</span>
+                                    <strong style={{ fontSize: 18, color: '#22c55e' }}>{progress.scanned}</strong>
+                                </div>
+                                <div style={{ borderLeft: '1px solid var(--color-border)', paddingLeft: 20 }}>
+                                    <span style={{ fontSize: 11, color: 'var(--color-text-muted)', display: 'block' }}>LEFT TO SCAN</span>
+                                    <strong style={{ fontSize: 18, color: progress.left > 0 ? '#f59e0b' : '#22c55e' }}>{progress.left}</strong>
+                                </div>
+                                <div style={{ borderLeft: '1px solid var(--color-border)', paddingLeft: 20 }}>
+                                    <span style={{ fontSize: 11, color: 'var(--color-text-muted)', display: 'block' }}>BATCH PARCELS</span>
+                                    <strong style={{ fontSize: 18, color: 'var(--color-text-primary)' }}>{handoverBatch.length}</strong>
+                                </div>
+                                <div style={{ borderLeft: '1px solid var(--color-border)', paddingLeft: 20 }}>
+                                    <span style={{ fontSize: 11, color: 'var(--color-text-muted)', display: 'block' }}>TOTAL COD TO COLLECT</span>
+                                    <strong style={{ fontSize: 18, color: 'var(--color-accent)' }}>৳{totalHandoverCod.toLocaleString()}</strong>
+                                </div>
+                                <div style={{ borderLeft: '1px solid var(--color-border)', paddingLeft: 20 }}>
+                                    <span style={{ fontSize: 11, color: 'var(--color-text-muted)', display: 'block' }}>COURIER DISPATCH</span>
+                                    <strong style={{ fontSize: 14, color: 'var(--color-text-primary)', textTransform: 'uppercase' }}>{courierProvider}</strong>
+                                </div>
                             </div>
-                            <div style={{ borderLeft: '1px solid var(--color-border)', paddingLeft: 20 }}>
-                                <span style={{ fontSize: 11, color: 'var(--color-text-muted)', display: 'block' }}>TOTAL COD TO COLLECT</span>
-                                <strong style={{ fontSize: 18, color: 'var(--color-accent)' }}>৳{totalHandoverCod.toLocaleString()}</strong>
-                            </div>
-                            <div style={{ borderLeft: '1px solid var(--color-border)', paddingLeft: 20 }}>
-                                <span style={{ fontSize: 11, color: 'var(--color-text-muted)', display: 'block' }}>COURIER DISPATCH</span>
-                                <strong style={{ fontSize: 14, color: 'var(--color-text-primary)', textTransform: 'uppercase' }}>{courierProvider}</strong>
+
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                {handoverBatch.length > 0 && (
+                                    <>
+                                        <button
+                                            onClick={() => setHandoverBatch([])}
+                                            style={{
+                                                padding: '8px 14px', borderRadius: 'var(--radius-md)',
+                                                background: 'transparent', border: '1px solid var(--color-border)',
+                                                color: 'var(--color-text-muted)', fontSize: 12, fontWeight: 600, cursor: 'pointer'
+                                            }}
+                                        >
+                                            Clear Batch
+                                        </button>
+                                        <Link
+                                            href={`/admin/orders/handover/print?ids=${uniqueBatchIds.join(',')}&courier=${courierProvider}`}
+                                            target="_blank"
+                                            style={{
+                                                display: 'inline-flex', alignItems: 'center', gap: 6,
+                                                padding: '8px 18px', borderRadius: 'var(--radius-md)',
+                                                background: 'var(--color-accent)', color: '#0a0a0b',
+                                                fontSize: 12, fontWeight: 800, textDecoration: 'none'
+                                            }}
+                                        >
+                                            <Printer size={14} /> Print Handover Manifest ({handoverBatch.length})
+                                        </Link>
+                                    </>
+                                )}
                             </div>
                         </div>
 
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                            {handoverBatch.length > 0 && (
-                                <>
-                                    <button
-                                        onClick={() => setHandoverBatch([])}
+                        {progress.total > 0 && (
+                            <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--color-border)' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, marginBottom: 6 }}>
+                                    <span style={{ fontWeight: 700, color: 'var(--color-text-secondary)' }}>
+                                        Dispatch Scan Progress
+                                    </span>
+                                    <span style={{ fontWeight: 700, color: 'var(--color-text-primary)' }}>
+                                        {progress.scanned} of {progress.total} scanned ({progress.percent}%) • {progress.left} left
+                                    </span>
+                                </div>
+                                <div style={{
+                                    width: '100%', height: 6, borderRadius: 999,
+                                    background: 'var(--color-bg-tertiary)', overflow: 'hidden'
+                                }}>
+                                    <div style={{
+                                        width: `${progress.percent}%`, height: '100%',
+                                        background: progress.left === 0 ? '#22c55e' : 'var(--color-accent)',
+                                        transition: 'width 0.25s ease'
+                                    }} />
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Processing Orders Queue */}
+                    <div style={{
+                        background: 'var(--color-bg-secondary)', borderRadius: 'var(--radius-lg)',
+                        border: '1px solid var(--color-border)', overflow: 'hidden', marginBottom: 20
+                    }}>
+                        <div style={{
+                            padding: '12px 16px',
+                            borderBottom: '1px solid var(--color-border)',
+                            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                            flexWrap: 'wrap', gap: 12
+                        }}>
+                            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                                <h3 style={{ margin: 0, fontSize: 14, fontWeight: 800, color: 'var(--color-text-primary)' }}>
+                                    Processing Orders Queue
+                                </h3>
+                                <span style={{
+                                    padding: '2px 8px', borderRadius: 999, fontSize: 11, fontWeight: 700,
+                                    background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)',
+                                    border: '1px solid var(--color-border)'
+                                }}>
+                                    Total {progress.total}
+                                </span>
+                                <span style={{
+                                    padding: '2px 8px', borderRadius: 999, fontSize: 11, fontWeight: 700,
+                                    background: 'rgba(34, 197, 94, 0.15)', color: '#22c55e'
+                                }}>
+                                    {progress.scanned} Scanned
+                                </span>
+                                <span style={{
+                                    padding: '2px 8px', borderRadius: 999, fontSize: 11, fontWeight: 700,
+                                    background: progress.left > 0 ? 'rgba(245, 158, 11, 0.15)' : 'rgba(34, 197, 94, 0.15)',
+                                    color: progress.left > 0 ? '#f59e0b' : '#22c55e'
+                                }}>
+                                    {progress.left} Left
+                                </span>
+                            </div>
+
+                            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                                {(['all', 'left', 'scanned'] as const).map(f => {
+                                    const active = queueFilter === f;
+                                    const label = f === 'all'
+                                        ? `All (${progress.total})`
+                                        : f === 'left'
+                                            ? `Left (${progress.left})`
+                                            : `Scanned (${progress.scanned})`;
+                                    return (
+                                        <button
+                                            key={f}
+                                            type="button"
+                                            onClick={() => setQueueFilter(f)}
+                                            style={{
+                                                padding: '5px 10px', borderRadius: 'var(--radius-md)',
+                                                fontSize: 11, fontWeight: active ? 800 : 600, cursor: 'pointer',
+                                                background: active ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+                                                border: active ? '1px solid var(--color-accent)' : '1px solid var(--color-border)',
+                                                color: active ? '#0a0a0b' : 'var(--color-text-secondary)',
+                                            }}
+                                        >
+                                            {label}
+                                        </button>
+                                    );
+                                })}
+
+                                <div style={{ position: 'relative' }}>
+                                    <Search
+                                        size={13}
                                         style={{
-                                            padding: '8px 14px', borderRadius: 'var(--radius-md)',
-                                            background: 'transparent', border: '1px solid var(--color-border)',
-                                            color: 'var(--color-text-muted)', fontSize: 12, fontWeight: 600, cursor: 'pointer'
+                                            position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)',
+                                            color: 'var(--color-text-muted)'
                                         }}
-                                    >
-                                        Clear Batch
-                                    </button>
-                                    <Link
-                                        href={`/admin/orders/handover/print?ids=${uniqueBatchIds.join(',')}&courier=${courierProvider}`}
-                                        target="_blank"
+                                    />
+                                    <input
+                                        type="text"
+                                        value={queueSearch}
+                                        onChange={e => setQueueSearch(e.target.value)}
+                                        placeholder="Filter order #, phone, ID..."
                                         style={{
-                                            display: 'inline-flex', alignItems: 'center', gap: 6,
-                                            padding: '8px 18px', borderRadius: 'var(--radius-md)',
-                                            background: 'var(--color-accent)', color: '#0a0a0b',
-                                            fontSize: 12, fontWeight: 800, textDecoration: 'none'
+                                            padding: '5px 10px 5px 28px',
+                                            borderRadius: 'var(--radius-md)',
+                                            background: 'var(--color-bg-tertiary)',
+                                            border: '1px solid var(--color-border)',
+                                            color: 'var(--color-text-primary)',
+                                            fontSize: 12,
+                                            width: 185,
+                                            outline: 'none'
                                         }}
-                                    >
-                                        <Printer size={14} /> Print Handover Manifest ({handoverBatch.length})
-                                    </Link>
-                                </>
-                            )}
+                                    />
+                                </div>
+
+                                <button
+                                    type="button"
+                                    onClick={handleRefreshProcessingQueue}
+                                    disabled={refreshingQueue}
+                                    style={{
+                                        display: 'inline-flex', alignItems: 'center', gap: 5,
+                                        padding: '5px 10px', borderRadius: 'var(--radius-md)',
+                                        background: 'var(--color-bg-tertiary)', border: '1px solid var(--color-border)',
+                                        color: 'var(--color-text-secondary)', fontSize: 11, fontWeight: 700,
+                                        cursor: 'pointer', opacity: refreshingQueue ? 0.6 : 1
+                                    }}
+                                >
+                                    <RefreshCw size={12} /> Refresh
+                                </button>
+                            </div>
+                        </div>
+
+                        <div style={{ maxHeight: 360, overflowY: 'auto' }}>
+                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, textAlign: 'left' }}>
+                                <thead>
+                                    <tr style={{ borderBottom: '1px solid var(--color-border)', background: 'var(--color-bg-tertiary)' }}>
+                                        <th style={{ padding: '9px 14px', color: 'var(--color-text-muted)' }}>SL</th>
+                                        <th style={{ padding: '9px 14px', color: 'var(--color-text-muted)' }}>ORDER #</th>
+                                        <th style={{ padding: '9px 14px', color: 'var(--color-text-muted)' }}>CUSTOMER</th>
+                                        <th style={{ padding: '9px 14px', color: 'var(--color-text-muted)' }}>DESTINATION</th>
+                                        <th style={{ padding: '9px 14px', color: 'var(--color-text-muted)' }}>COURIER / CONSIGNMENT</th>
+                                        <th style={{ padding: '9px 14px', color: 'var(--color-text-muted)', textAlign: 'right' }}>COD AMOUNT</th>
+                                        <th style={{ padding: '9px 14px', color: 'var(--color-text-muted)', textAlign: 'center' }}>STATUS</th>
+                                        <th style={{ padding: '9px 14px', color: 'var(--color-text-muted)', textAlign: 'right' }}>ACTION</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {filteredProcessingOrders.length === 0 ? (
+                                        <tr>
+                                            <td colSpan={8} style={{ padding: '28px 16px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
+                                                {processingOrders.length === 0
+                                                    ? 'No processing orders waiting for handover right now.'
+                                                    : 'No processing orders match the selected filter.'}
+                                            </td>
+                                        </tr>
+                                    ) : (
+                                        filteredProcessingOrders.map((item, idx) => (
+                                            <tr key={item.id} style={{ borderBottom: '1px solid var(--color-border)' }}>
+                                                <td style={{ padding: '9px 14px', color: 'var(--color-text-muted)' }}>{idx + 1}</td>
+                                                <td style={{ padding: '9px 14px' }}>
+                                                    <Link
+                                                        href={`/admin/orders/${item.id}`}
+                                                        style={{ fontWeight: 800, color: 'var(--color-text-primary)', textDecoration: 'none' }}
+                                                    >
+                                                        #{item.orderNumber}
+                                                    </Link>
+                                                    <div style={{ fontSize: 10, color: 'var(--color-text-muted)' }}>
+                                                        {item.itemCount} item{item.itemCount !== 1 ? 's' : ''}
+                                                    </div>
+                                                </td>
+                                                <td style={{ padding: '9px 14px' }}>
+                                                    <div style={{ fontWeight: 600, color: 'var(--color-text-primary)' }}>{item.customerName}</div>
+                                                    <div style={{ fontSize: 11, color: 'var(--color-text-muted)', fontFamily: 'monospace' }}>{item.customerPhone}</div>
+                                                </td>
+                                                <td style={{ padding: '9px 14px', color: 'var(--color-text-secondary)' }}>
+                                                    {item.destination}
+                                                </td>
+                                                <td style={{ padding: '9px 14px' }}>
+                                                    <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-text-secondary)' }}>
+                                                        {item.courierProvider || 'Not booked yet'}
+                                                    </div>
+                                                    <div style={{ fontSize: 11, fontFamily: 'monospace', color: 'var(--color-accent)' }}>
+                                                        {item.consignmentId || item.trackingNumber || '-'}
+                                                    </div>
+                                                </td>
+                                                <td style={{ padding: '9px 14px', textAlign: 'right', fontWeight: 800, color: 'var(--color-text-primary)' }}>
+                                                    ৳{item.totalAmount.toLocaleString()}
+                                                </td>
+                                                <td style={{ padding: '9px 14px', textAlign: 'center' }}>
+                                                    {item.scanned ? (
+                                                        <span style={{
+                                                            display: 'inline-flex', alignItems: 'center', gap: 4,
+                                                            padding: '2px 8px', borderRadius: 999,
+                                                            fontSize: 10, fontWeight: 800,
+                                                            background: 'rgba(34, 197, 94, 0.15)', color: '#22c55e'
+                                                        }}>
+                                                            <CheckCircle2 size={11} /> Scanned {item.scannedAt ? `(${item.scannedAt})` : ''}
+                                                        </span>
+                                                    ) : (
+                                                        <span style={{
+                                                            display: 'inline-flex', alignItems: 'center', gap: 4,
+                                                            padding: '2px 8px', borderRadius: 999,
+                                                            fontSize: 10, fontWeight: 800,
+                                                            background: 'rgba(245, 158, 11, 0.15)', color: '#f59e0b'
+                                                        }}>
+                                                            Left
+                                                        </span>
+                                                    )}
+                                                </td>
+                                                <td style={{ padding: '9px 14px', textAlign: 'right' }}>
+                                                    {item.scanned ? (
+                                                        <span style={{ fontSize: 11, fontWeight: 700, color: '#22c55e' }}>
+                                                            Done
+                                                        </span>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            disabled={loading}
+                                                            onClick={() => handleProcessScan(item.consignmentId || item.orderNumber)}
+                                                            style={{
+                                                                padding: '5px 10px', borderRadius: 'var(--radius-md)',
+                                                                background: 'var(--color-accent)', border: 'none',
+                                                                color: '#0a0a0b', fontSize: 11, fontWeight: 800,
+                                                                cursor: 'pointer', opacity: loading ? 0.5 : 1
+                                                            }}
+                                                        >
+                                                            Mark Shipped
+                                                        </button>
+                                                    )}
+                                                </td>
+                                            </tr>
+                                        ))
+                                    )}
+                                </tbody>
+                            </table>
                         </div>
                     </div>
 

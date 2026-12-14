@@ -42,6 +42,7 @@ import { getAllCouriersAvailability, getPathaoConfig, getProviderStatus, Provide
 import { pathaoAdapter } from '@/lib/couriers/pathao';
 import { CourierProvider, BookParcelPayload } from '@/lib/couriers/types';
 import { buildPathaoTrackingUrl, extractParcelScanCandidates } from '@/lib/couriers/scanCodeParser';
+import type { ProcessingScanOrderItem } from '@/lib/couriers/scanQueue';
 import { evaluateOrderRisk } from '@/lib/fraud/service';
 import { normalizeBdPhone } from '@/lib/fraud/phone';
 import { VALID_ORDER_TRANSITIONS } from '@/lib/constants/orderTransitions';
@@ -3594,6 +3595,41 @@ export async function getExpectedReturns(): Promise<ExpectedReturnItem[]> {
             status: o.status,
             daysInReturn,
             returnedAt: new Date(lastUpdated).toISOString(),
+        };
+    });
+}
+
+export async function getProcessingOrdersForScan(): Promise<ProcessingScanOrderItem[]> {
+    await verifyAdminAuth();
+    await connectToDatabase();
+
+    const orders = await Order.find({
+        isDeleted: { $ne: true },
+        status: 'processing',
+    })
+        .sort({ updatedAt: -1 })
+        .limit(500)
+        .lean();
+
+    return (orders as unknown as RawOrderDoc[]).map((o) => {
+        const itemCount = Array.isArray(o.orderItems)
+            ? o.orderItems.reduce((sum: number, item) => sum + (Number(item?.quantity) || 1), 0)
+            : 0;
+        const updatedAtSource = o.updatedAt || o.createdAt || new Date();
+
+        return {
+            id: String(o._id),
+            orderNumber: o.orderNumber,
+            customerName: o.shippingName || 'Customer',
+            customerPhone: o.shippingPhone || '',
+            destination: o.shippingCity || o.shippingAddressLine1 || 'Dhaka',
+            courierProvider: o.courier?.provider || null,
+            consignmentId: o.courier?.consignmentId || null,
+            trackingNumber: o.trackingNumber || null,
+            totalAmount: Number(o.total) || 0,
+            itemCount,
+            updatedAt: new Date(updatedAtSource).toISOString(),
+            scanned: false,
         };
     });
 }

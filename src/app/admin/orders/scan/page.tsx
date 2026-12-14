@@ -1,6 +1,6 @@
 import React from 'react';
 import { requireAdminPageAuth } from '@/lib/serverAuth';
-import { getExpectedReturns } from '@/lib/db/omsQueries';
+import { getExpectedReturns, getProcessingOrdersForScan } from '@/lib/db/omsQueries';
 import ParcelScanClient from './ParcelScanClient';
 
 export const dynamic = 'force-dynamic';
@@ -12,9 +12,15 @@ export const metadata = {
 
 export default async function ParcelScanPage() {
     await requireAdminPageAuth('/admin/orders/scan');
-    const expectedReturns = await getExpectedReturns();
+    const [expectedReturns, processingOrders] = await Promise.all([
+        getExpectedReturns(),
+        getProcessingOrdersForScan(),
+    ]);
 
     return (
-        <ParcelScanClient initialExpectedReturns={expectedReturns} />
+        <ParcelScanClient
+            initialExpectedReturns={expectedReturns}
+            initialProcessingOrders={processingOrders}
+        />
     );
 }

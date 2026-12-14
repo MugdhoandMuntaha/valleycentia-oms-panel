@@ -6,6 +6,12 @@ import {
     buildPathaoTrackingUrl,
     extractParcelScanCandidates,
 } from '../src/lib/couriers/scanCodeParser.ts';
+import {
+    computeProcessingScanProgress,
+    markProcessingOrderScanned,
+    mergeRefreshedProcessingOrders,
+    filterProcessingQueue,
+} from '../src/lib/couriers/scanQueue.ts';
 
 /**
  * Pure Parcel QR & Barcode Lookup & Handover Logic under test
@@ -242,5 +248,149 @@ test('Parcel QR Scanning, Courier Handover & Return Intake', async (t) => {
         assert.match(pathaoAdapter, /\/aladdin\/api\/v1\/stores/);
         assert.match(pathaoAdapter, /fetchAladdinOrderStatus/);
         assert.match(pathaoAdapter, /res\.status === 500/);
+
+        // Processing orders queue wiring in scan page, server actions, and client UI
+        const scanPage = fs.readFileSync(
+            path.join(process.cwd(), 'src/app/admin/orders/scan/page.tsx'),
+            'utf8'
+        );
+        assert.match(omsQueries, /export async function getProcessingOrdersForScan/);
+        assert.match(scanPage, /getProcessingOrdersForScan/);
+        assert.match(scanPage, /initialProcessingOrders=\{processingOrders\}/);
+        assert.match(scanClient, /Processing Orders Queue/);
+        assert.match(scanClient, /LEFT TO SCAN/);
+        assert.match(scanClient, /markProcessingOrderScanned/);
+    });
+
+    await t.test('Processing queue helpers track scanned vs left counts, refreshes, and filtering', () => {
+        const sampleQueue = [
+            {
+                id: 'o1',
+                orderNumber: 'VC-2911-713859',
+                customerName: 'Nafis Hasan',
+                customerPhone: '01711000001',
+                destination: 'Dhaka',
+                courierProvider: 'pathao',
+                consignmentId: '3BKJOMI5',
+                trackingNumber: null,
+                totalAmount: 1999,
+                itemCount: 2,
+                updatedAt: '2026-12-14T10:00:00.000Z',
+                scanned: false,
+            },
+            {
+                id: 'o2',
+                orderNumber: 'VC-2911-713860',
+                customerName: 'Muntaha Rahman',
+                customerPhone: '01811000002',
+                destination: 'Chattogram',
+                courierProvider: 'pathao',
+                consignmentId: '1VHUWDBK',
+                trackingNumber: null,
+                totalAmount: 1450,
+                itemCount: 1,
+                updatedAt: '2026-12-14T10:05:00.000Z',
+                scanned: false,
+            },
+        ];
+
+        assert.deepEqual(computeProcessingScanProgress([]), {
+            total: 0,
+            scanned: 0,
+            left: 0,
+            percent: 0,
+        });
+
+        assert.deepEqual(computeProcessingScanProgress(sampleQueue), {
+            total: 2,
+            scanned: 0,
+            left: 2,
+            percent: 0,
+        });
+
+        // Mark first processing order as scanned
+        const afterOneScan = markProcessingOrderScanned(
+            sampleQueue,
+            {
+                id: 'o1',
+                order_number: 'VC-2911-713859',
+                courier: { provider: 'pathao', consignmentId: '3BKJOMI5' },
+            },
+            '11:30:00 PM'
+        );
+        assert.deepEqual(computeProcessingScanProgress(afterOneScan), {
+            total: 2,
+            scanned: 1,
+            left: 1,
+            percent: 50,
+        });
+        assert.equal(afterOneScan[0].scanned, true);
+        assert.equal(afterOneScan[0].scannedAt, '11:30:00 PM');
+
+        // Unscanned orders sort before scanned orders under 'all' filter
+        const allOrdered = filterProcessingQueue(afterOneScan, 'all');
+        assert.deepEqual(
+            allOrdered.map((i) => i.id),
+            ['o2', 'o1']
+        );
+        assert.deepEqual(
+            filterProcessingQueue(afterOneScan, 'left').map((i) => i.id),
+            ['o2']
+        );
+        assert.deepEqual(
+            filterProcessingQueue(afterOneScan, 'scanned').map((i) => i.id),
+            ['o1']
+        );
+        assert.deepEqual(
+            filterProcessingQueue(afterOneScan, 'all', '1VHUWDBK').map((i) => i.id),
+            ['o2']
+        );
+
+        // Prepend an out-of-queue order scanned directly
+        const withExtraScan = markProcessingOrderScanned(
+            afterOneScan,
+            {
+                id: 'o3',
+                order_number: 'VC-2911-713861',
+                shipping_name: 'Mugdho',
+                shipping_phone: '01911000003',
+                shipping_city: 'Sylhet',
+                total: 890,
+                items: [{ quantity: 3 }],
+                courier: { provider: 'pathao', consignmentId: 'CZIQKSDT' },
+            },
+            '11:31:00 PM'
+        );
+        assert.deepEqual(computeProcessingScanProgress(withExtraScan), {
+            total: 3,
+            scanned: 2,
+            left: 1,
+            percent: 67,
+        });
+
+        // Refresh from DB keeps scanned session items and introduces newly arrived processing orders
+        const refreshed = mergeRefreshedProcessingOrders(withExtraScan, [
+            sampleQueue[1],
+            {
+                id: 'o4',
+                orderNumber: 'VC-2911-713862',
+                customerName: 'Ayesha',
+                customerPhone: '01611000004',
+                destination: 'Rajshahi',
+                courierProvider: null,
+                consignmentId: null,
+                trackingNumber: null,
+                totalAmount: 2100,
+                itemCount: 2,
+                updatedAt: '2026-12-14T10:10:00.000Z',
+                scanned: false,
+            },
+        ]);
+        assert.deepEqual(computeProcessingScanProgress(refreshed), {
+            total: 4,
+            scanned: 2,
+            left: 2,
+            percent: 50,
+        });
     });
 });
