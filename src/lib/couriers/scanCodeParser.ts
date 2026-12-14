@@ -100,15 +100,28 @@ export function extractParcelScanCandidates(rawCode: string): string[] {
     tryExtractFromJson(trimmed, candidates, seen);
     tryExtractFromUrl(trimmed, candidates, seen);
 
-    // Handle key=value or "consignment_id: XYZ" plain text barcode/label formats
-    const kvRegex = /(?:consignment_id|consignmentId|tracking_id|merchant_order_id|order_id|invoice|order)\s*[:=]\s*([A-Za-z0-9_-]{3,})/gi;
+    // Extract explicit ValleyCentia invoice IDs (e.g. VC-2911-713859) from barcodes, URLs, or noisy OCR text
+    const vcInvoiceRegex = /\b(VC-\d{3,6}-[A-Z0-9]{4,10})\b/gi;
+    let vcMatch: RegExpExecArray | null;
+    while ((vcMatch = vcInvoiceRegex.exec(trimmed)) !== null) {
+        pushCandidate(candidates, seen, vcMatch[1].toUpperCase());
+    }
+
+    // Handle key=value or "Consignment ID: XYZ" / "CN: XYZ" plain text barcode/label/OCR formats
+    const kvRegex = /\b(?:consignment(?:[\s_-]?id)?|cn|tracking(?:[\s_-]?(?:id|no|number))?|merchant[\s_-]?order[\s_-]?id|order(?:[\s_-]?(?:id|no|number))?|invoice(?:[\s_-]?(?:id|no|number))?)\b\s*[:=#-]\s*#?([A-Za-z0-9_-]{4,})/gi;
     let match: RegExpExecArray | null;
     while ((match = kvRegex.exec(trimmed)) !== null) {
+        const trailing = trimmed.slice(match.index + match[0].length);
+        // Skip false captures where another key=value immediately follows (e.g. "CN: consignment_id=XXX")
+        if (/^\s*[:=]/.test(trailing)) {
+            kvRegex.lastIndex = match.index + match[0].length - match[1].length;
+            continue;
+        }
         pushCandidate(candidates, seen, match[1]);
     }
 
-    // Finally include raw trimmed string (minus leading #) if it's not a full JSON blob
-    if (!trimmed.startsWith('{')) {
+    // Include single-line raw trimmed string (minus leading #) if it's not a full JSON blob or noisy multi-line OCR dump
+    if (!trimmed.startsWith('{') && (!trimmed.includes('\n') || candidates.length === 0)) {
         pushCandidate(candidates, seen, trimmed);
     }
 
