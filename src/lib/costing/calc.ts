@@ -34,6 +34,7 @@ export interface CalculatorInputs {
     purchasePrice: number;
     sellingPrice: number;
     packagingCost: number;
+    adCost?: number;
     extraExpense: number;
     technicalCost: number;
     courierCost: number;
@@ -134,6 +135,9 @@ export function validateCalculatorInputs(inputs: CalculatorInputs): { isValid: b
     if (typeof inputs.courierCost !== 'number' || !Number.isFinite(inputs.courierCost) || inputs.courierCost < 0) {
         errors.push('Courier cost must be a non-negative finite number.');
     }
+    if (inputs.adCost !== undefined && (typeof inputs.adCost !== 'number' || !Number.isFinite(inputs.adCost) || inputs.adCost < 0)) {
+        errors.push('Ad cost must be a non-negative finite number.');
+    }
     if (typeof inputs.vatPercent !== 'number' || !Number.isFinite(inputs.vatPercent) || inputs.vatPercent < 0 || inputs.vatPercent > 100) {
         errors.push('VAT percent must be between 0 and 100.');
     }
@@ -188,6 +192,7 @@ export function calculateCosting(inputs: CalculatorInputs): CalculationResult {
         purchasePrice,
         sellingPrice,
         packagingCost,
+        adCost = 0,
         extraExpense,
         technicalCost,
         courierCost,
@@ -232,8 +237,8 @@ export function calculateCosting(inputs: CalculatorInputs): CalculationResult {
 
     const blendedReturnCostPerUnit = units > 0 ? returnCostTotal / units : null;
 
-    // 8. Operating Expenses = (courierCost + extraExpense + technicalCost) * units + returnCostTotal
-    const operatingExpenses = (courierCost + extraExpense + technicalCost) * units + returnCostTotal;
+    // 8. Operating Expenses = (courierCost + adCost + extraExpense + technicalCost) * units + returnCostTotal
+    const operatingExpenses = (courierCost + adCost + extraExpense + technicalCost) * units + returnCostTotal;
 
     // 9. EBITDA = grossProfit - operatingExpenses
     const ebitda = grossProfit - operatingExpenses;
@@ -256,9 +261,9 @@ export function calculateCosting(inputs: CalculatorInputs): CalculationResult {
     const lossPercent = hasRevenue ? (lossAmount / revenue) * 100 : null;
 
     // 14. Per-Point Breakdown
-    // ebitdaContribution = dispatches * (netUnitPrice - purchasePrice - packagingCost - courierCost - extraExpense - technicalCost - point.returnCost)
+    // ebitdaContribution = dispatches * (netUnitPrice - purchasePrice - packagingCost - courierCost - adCost - extraExpense - technicalCost - point.returnCost)
     // The sum of ebitdaContribution must equal ebitda.
-    const unitMarginBeforeReturn = netUnitPrice - purchasePrice - packagingCost - courierCost - extraExpense - technicalCost;
+    const unitMarginBeforeReturn = netUnitPrice - purchasePrice - packagingCost - courierCost - adCost - extraExpense - technicalCost;
 
     const perPoint: DispatchPointOutput[] = dispatchPoints.map((pt) => {
         const pointReturnTotal = pt.dispatches * pt.returnCost;
@@ -393,6 +398,7 @@ export interface ProductCostRow {
     sellingPrice: number;
     purchasePrice: number | null;
     packagingCost: number;
+    adCost?: number;
     extraExpense: number;
     technicalCost: number;
     courierCost: number;

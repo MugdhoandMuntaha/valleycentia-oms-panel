@@ -220,6 +220,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                     sellingPrice: r.sellingPrice,
                     purchasePrice: r.purchasePrice,
                     packagingCost: r.packagingCost,
+                    adCost: r.adCost ?? systemDefaults.adCost,
                     extraExpense: r.extraExpense,
                     technicalCost: r.technicalCost,
                     courierCost: r.courierCost,
@@ -259,6 +260,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
     const [calcPurchasePrice, setCalcPurchasePrice] = useState<number>(500);
     const [calcSellingPrice, setCalcSellingPrice] = useState<number>(1050);
     const [calcPackagingCost, setCalcPackagingCost] = useState<number>(initialData.defaults.packagingCost ?? 20);
+    const [calcAdCost, setCalcAdCost] = useState<number>(initialData.defaults.adCost ?? 0);
     const [calcExtraExpense, setCalcExtraExpense] = useState<number>(initialData.defaults.extraExpense ?? 10);
     const [calcTechnicalCost, setCalcTechnicalCost] = useState<number>(initialData.defaults.technicalCost ?? 5);
     const [calcCourierCost, setCalcCourierCost] = useState<number>(initialData.defaults.courierCost ?? 80);
@@ -282,6 +284,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
             purchasePrice: Number(calcPurchasePrice) || 0,
             sellingPrice: Number(calcSellingPrice) || 0,
             packagingCost: Number(calcPackagingCost) || 0,
+            adCost: Number(calcAdCost) || 0,
             extraExpense: Number(calcExtraExpense) || 0,
             technicalCost: Number(calcTechnicalCost) || 0,
             courierCost: Number(calcCourierCost) || 0,
@@ -295,6 +298,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
         calcPurchasePrice,
         calcSellingPrice,
         calcPackagingCost,
+        calcAdCost,
         calcExtraExpense,
         calcTechnicalCost,
         calcCourierCost,
@@ -342,6 +346,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
         setCalcPurchasePrice(500);
         setCalcSellingPrice(1050);
         setCalcPackagingCost(systemDefaults.packagingCost);
+        setCalcAdCost(systemDefaults.adCost ?? 0);
         setCalcExtraExpense(systemDefaults.extraExpense);
         setCalcTechnicalCost(systemDefaults.technicalCost);
         setCalcCourierCost(systemDefaults.courierCost);
@@ -354,6 +359,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
 
     const handleLoadDefaultsIntoCalculator = () => {
         setCalcPackagingCost(systemDefaults.packagingCost);
+        setCalcAdCost(systemDefaults.adCost ?? 0);
         setCalcExtraExpense(systemDefaults.extraExpense);
         setCalcTechnicalCost(systemDefaults.technicalCost);
         setCalcCourierCost(systemDefaults.courierCost);
@@ -374,6 +380,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
         setCalcSellingPrice(prod.sellingPrice || 0);
         setCalcPurchasePrice(hasPurchase ? Number(prod.purchasePrice) : 0);
         setCalcPackagingCost(prod.packagingCost ?? systemDefaults.packagingCost);
+        setCalcAdCost(prod.adCost ?? systemDefaults.adCost ?? 0);
         setCalcExtraExpense(prod.extraExpense ?? systemDefaults.extraExpense);
         setCalcTechnicalCost(prod.technicalCost ?? systemDefaults.technicalCost);
         setCalcCourierCost(prod.courierCost ?? systemDefaults.courierCost);
@@ -438,6 +445,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                 sellingPrice: calcSellingPrice,
                 purchasePrice: calcPurchasePrice,
                 packagingCost: calcPackagingCost,
+                adCost: calcAdCost,
                 extraExpense: calcExtraExpense,
                 technicalCost: calcTechnicalCost,
                 courierCost: calcCourierCost,
@@ -454,6 +462,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                         sellingPrice: calcSellingPrice,
                         purchasePrice: calcPurchasePrice,
                         packagingCost: calcPackagingCost,
+                        adCost: calcAdCost,
                         extraExpense: calcExtraExpense,
                         technicalCost: calcTechnicalCost,
                         courierCost: calcCourierCost,
@@ -506,6 +515,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
         sellingPrice: '',
         purchasePrice: '',
         packagingCost: '',
+        adCost: '',
         extraExpense: '',
         technicalCost: '',
         courierCost: '',
@@ -523,6 +533,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
     const [isBulkApplying, setIsBulkApplying] = useState(false);
     const [bulkFields, setBulkFields] = useState<string[]>([
         'packagingCost',
+        'adCost',
         'extraExpense',
         'technicalCost',
         'courierCost',
@@ -563,6 +574,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
         setCalcSellingPrice(prod.sellingPrice || 0);
         setCalcPurchasePrice(prod.purchasePrice !== null ? prod.purchasePrice : 0);
         setCalcPackagingCost(prod.packagingCost);
+        setCalcAdCost(prod.adCost ?? systemDefaults.adCost ?? 0);
         setCalcExtraExpense(prod.extraExpense);
         setCalcTechnicalCost(prod.technicalCost);
         setCalcCourierCost(prod.courierCost);
@@ -594,6 +606,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
             sellingPrice: prod.sellingPrice > 0 ? String(prod.sellingPrice) : '',
             purchasePrice: prod.purchasePrice !== null ? String(prod.purchasePrice) : '',
             packagingCost: prod.packagingCost !== systemDefaults.packagingCost ? String(prod.packagingCost) : '',
+            adCost: (prod.adCost ?? systemDefaults.adCost ?? 0) !== (systemDefaults.adCost ?? 0) ? String(prod.adCost) : '',
             extraExpense: prod.extraExpense !== systemDefaults.extraExpense ? String(prod.extraExpense) : '',
             technicalCost: prod.technicalCost !== systemDefaults.technicalCost ? String(prod.technicalCost) : '',
             courierCost: prod.courierCost !== systemDefaults.courierCost ? String(prod.courierCost) : '',
@@ -625,6 +638,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
 
         const parseOptionalCost = (raw: string): number | null => (raw.trim() !== '' ? Number(raw) : null);
         const packagingVal = parseOptionalCost(editForm.packagingCost);
+        const adVal = parseOptionalCost(editForm.adCost);
         const extraVal = parseOptionalCost(editForm.extraExpense);
         const technicalVal = parseOptionalCost(editForm.technicalCost);
         const courierVal = parseOptionalCost(editForm.courierCost);
@@ -634,6 +648,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
 
         for (const [label, v] of [
             ['Packaging cost', packagingVal],
+            ['Ad cost', adVal],
             ['Extra expense', extraVal],
             ['Technical cost', technicalVal],
             ['Courier cost', courierVal],
@@ -657,6 +672,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
             ...(sellingVal !== undefined ? { sellingPrice: sellingVal } : {}),
             purchasePrice: purchaseVal,
             packagingCost: packagingVal,
+            adCost: adVal,
             extraExpense: extraVal,
             technicalCost: technicalVal,
             courierCost: courierVal,
@@ -750,6 +766,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
             'SKU',
             'Selling Price (BDT)',
             'Purchase Price (BDT)',
+            'Ad Cost Per Unit (BDT)',
             'Return Cost Per Unit (BDT)',
             'Net Revenue (BDT)',
             'COGS (BDT)',
@@ -773,6 +790,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
             sanitizeCsvCell(r.sku || ''),
             r.sellingPrice,
             r.purchasePrice !== null ? r.purchasePrice : '',
+            r.adCost !== undefined ? r.adCost.toFixed(2) : '0.00',
             r.blendedReturnCost !== null ? r.blendedReturnCost.toFixed(2) : '',
             r.outputs.revenue !== null ? r.outputs.revenue.toFixed(2) : '',
             r.outputs.cogs !== null ? r.outputs.cogs.toFixed(2) : '',
@@ -1014,7 +1032,16 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                 const selectedProductObj = selectedDropdownProductId
                     ? allProductsList.find((p) => p.productId === selectedDropdownProductId)
                     : null;
-                const operationalPerUnit = calcPackagingCost + calcCourierCost + calcExtraExpense + calcTechnicalCost;
+                const blendedReturnPerUnit = liveCalculation.blendedReturnCostPerUnit ?? calcDispatchPoints[0]?.returnCost ?? 0;
+                const displayedReturnPerUnit = Math.round(blendedReturnPerUnit * 100) / 100;
+                const hasMixedPointReturns = calcDispatchPoints.length > 1 && calcDispatchPoints.some((pt) => Number(pt.returnCost) !== Number(calcDispatchPoints[0]?.returnCost));
+                const operationalPerUnit =
+                    calcPackagingCost +
+                    calcCourierCost +
+                    calcAdCost +
+                    calcExtraExpense +
+                    calcTechnicalCost +
+                    blendedReturnPerUnit;
 
                 return (
                     <div className="cost-calc-grid">
@@ -1261,6 +1288,48 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                             <NumericInput
                                                 value={calcTechnicalCost}
                                                 onValueChange={setCalcTechnicalCost}
+                                                style={{
+                                                    width: '100%',
+                                                    padding: '6px 10px',
+                                                    background: 'var(--color-bg-tertiary)',
+                                                    border: '1px solid var(--color-border)',
+                                                    borderRadius: 6,
+                                                    color: 'var(--color-text-primary)',
+                                                    fontSize: 12,
+                                                }}
+                                            />
+                                        </div>
+
+                                        <div>
+                                            <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
+                                                Ad Cost (৳/u)
+                                            </label>
+                                            <NumericInput
+                                                value={calcAdCost}
+                                                onValueChange={setCalcAdCost}
+                                                style={{
+                                                    width: '100%',
+                                                    padding: '6px 10px',
+                                                    background: 'var(--color-bg-tertiary)',
+                                                    border: '1px solid var(--color-border)',
+                                                    borderRadius: 6,
+                                                    color: 'var(--color-text-primary)',
+                                                    fontSize: 12,
+                                                }}
+                                            />
+                                        </div>
+
+                                        <div>
+                                            <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
+                                                {hasMixedPointReturns ? 'Return Cost (৳/u • blended)' : 'Return Cost (৳/u)'}
+                                            </label>
+                                            <NumericInput
+                                                value={displayedReturnPerUnit}
+                                                onValueChange={(val) =>
+                                                    setCalcDispatchPoints((prev) =>
+                                                        prev.map((pt) => ({ ...pt, returnCost: val }))
+                                                    )
+                                                }
                                                 style={{
                                                     width: '100%',
                                                     padding: '6px 10px',
@@ -1670,9 +1739,15 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                             </strong>
                                         </div>
                                         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                                            <span style={{ color: 'var(--color-text-muted)' }}>Operating Expenses (Courier + Extra + Tech + Returns)</span>
+                                            <span style={{ color: 'var(--color-text-muted)' }}>Operating Expenses (Courier + Ads + Extra + Tech + Returns)</span>
                                             <strong style={{ color: 'var(--color-text-primary)' }}>
                                                 {formatMoney(isUnitMode ? liveUnitCalculation.operatingExpenses : liveCalculation.operatingExpenses)}
+                                            </strong>
+                                        </div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                                            <span style={{ color: 'var(--color-text-muted)' }}>Ad Cost</span>
+                                            <strong style={{ color: 'var(--color-text-primary)' }}>
+                                                {formatMoney(isUnitMode ? calcAdCost : calcAdCost * liveCalculation.units)}
                                             </strong>
                                         </div>
                                         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -2444,6 +2519,29 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
 
                             <div>
                                 <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
+                                    Ad Cost (Leave blank to use default ৳{systemDefaults.adCost ?? 0})
+                                </label>
+                                <input
+                                    type="number"
+                                    min="0"
+                                    step="any"
+                                    placeholder={`Default: ৳${systemDefaults.adCost ?? 0}`}
+                                    value={editForm.adCost}
+                                    onChange={(e) => setEditForm({ ...editForm, adCost: e.target.value })}
+                                    style={{
+                                        width: '100%',
+                                        padding: '7px 10px',
+                                        background: 'var(--color-bg-tertiary)',
+                                        border: '1px solid var(--color-border)',
+                                        borderRadius: 6,
+                                        color: 'var(--color-text-primary)',
+                                        fontSize: 12,
+                                    }}
+                                />
+                            </div>
+
+                            <div>
+                                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
                                     Extra Expense (Leave blank to use default ৳{systemDefaults.extraExpense})
                                 </label>
                                 <input
@@ -2753,6 +2851,25 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
 
                                 <div>
                                     <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
+                                        Ad Cost (BDT/u)
+                                    </label>
+                                    <NumericInput
+                                        value={defaultsForm.adCost ?? 0}
+                                        onValueChange={(val) => setDefaultsForm({ ...defaultsForm, adCost: val })}
+                                        style={{
+                                            width: '100%',
+                                            padding: '7px 10px',
+                                            background: 'var(--color-bg-tertiary)',
+                                            border: '1px solid var(--color-border)',
+                                            borderRadius: 6,
+                                            color: 'var(--color-text-primary)',
+                                            fontSize: 12,
+                                        }}
+                                    />
+                                </div>
+
+                                <div>
+                                    <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
                                         VAT Percent (%)
                                     </label>
                                     <NumericInput
@@ -3006,6 +3123,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                             {[
                                 { key: 'packagingCost', label: `Packaging Cost (৳${systemDefaults.packagingCost})` },
                                 { key: 'courierCost', label: `Courier Cost (৳${systemDefaults.courierCost})` },
+                                { key: 'adCost', label: `Ad Cost (৳${systemDefaults.adCost ?? 0})` },
                                 { key: 'extraExpense', label: `Extra Expense (৳${systemDefaults.extraExpense})` },
                                 { key: 'technicalCost', label: `Technical Cost (৳${systemDefaults.technicalCost})` },
                                 { key: 'vatPercent', label: `VAT Rate (${systemDefaults.vatPercent}%)` },

@@ -559,5 +559,42 @@ describe('ValleyCentia OMS - Costing Calculation Engine', () => {
         assert.ok(clientSrc.includes('loadProductById'));
         assert.ok(clientSrc.includes('function NumericInput'));
         assert.ok(clientSrc.includes('inputMode='));
+        assert.ok(clientSrc.includes('calcAdCost'));
+        assert.ok(clientSrc.includes('Ad Cost (৳/u)'));
+        assert.ok(clientSrc.includes('Return Cost (৳/u'));
+    });
+
+    test('Ad Cost reduces EBITDA, tax, net profit, margin %, and per-point EBITDA contribution', () => {
+        const inputs = {
+            purchasePrice: 500,
+            sellingPrice: 1050, // netUnitPrice = 1000 after 5% VAT
+            packagingCost: 20,
+            adCost: 50,
+            extraExpense: 10,
+            technicalCost: 5,
+            courierCost: 80,
+            vatPercent: 5,
+            taxPercent: 10,
+            sellingPriceIncludesVat: true,
+            dispatchPoints: [
+                { id: 'pt-a', name: 'Point A', dispatches: 60, returnCost: 30 },
+                { id: 'pt-b', name: 'Point B', dispatches: 40, returnCost: 50 },
+            ],
+        };
+
+        const res = calculateCosting(inputs);
+        assert.equal(res.isValid, true);
+        // Operating Expenses = (80 + 50 + 10 + 5) * 100 + 3800 = 18,300
+        assert.equal(res.operatingExpenses, 18300);
+        // Gross Profit = 48,000; EBITDA = 48,000 - 18,300 = 29,700
+        assert.equal(res.ebitda, 29700);
+        // Tax = 2,970; Net Profit = 26,730
+        assert.equal(res.tax, 2970);
+        assert.equal(res.netProfit, 26730);
+        assert.equal(Number(res.netMarginPercent?.toFixed(2)), 26.73);
+        const pointSum = res.perPoint.reduce((acc, p) => acc + p.ebitdaContribution, 0);
+        assert.equal(pointSum, res.ebitda);
+
+        assert.equal(validateCalculatorInputs({ ...inputs, adCost: -5 }).isValid, false);
     });
 });

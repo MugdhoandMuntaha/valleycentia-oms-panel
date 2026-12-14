@@ -5,6 +5,7 @@ export interface ICostDefaults extends Document {
     _id: mongoose.Types.ObjectId;
     key: string;
     packagingCost: number;
+    adCost: number;
     extraExpense: number;
     technicalCost: number;
     courierCost: number;
@@ -32,6 +33,7 @@ const CostDefaultsSchema = new Schema<ICostDefaults>(
     {
         key: { type: String, required: true, unique: true, default: 'singleton' },
         packagingCost: { type: Number, default: 20, min: 0 },
+        adCost: { type: Number, default: 0, min: 0 },
         extraExpense: { type: Number, default: 10, min: 0 },
         technicalCost: { type: Number, default: 5, min: 0 },
         courierCost: { type: Number, default: 80, min: 0 },

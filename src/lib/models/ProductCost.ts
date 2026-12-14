@@ -5,6 +5,7 @@ export interface IProductCost extends Document {
     productId: mongoose.Types.ObjectId;
     purchasePrice?: number | null;
     packagingCost?: number | null;
+    adCost?: number | null;
     extraExpense?: number | null;
     technicalCost?: number | null;
     courierCost?: number | null;
@@ -29,6 +30,7 @@ const ProductCostSchema = new Schema<IProductCost>(
         },
         purchasePrice: { type: Number, default: null, min: 0 },
         packagingCost: { type: Number, default: null, min: 0 },
+        adCost: { type: Number, default: null, min: 0 },
         extraExpense: { type: Number, default: null, min: 0 },
         technicalCost: { type: Number, default: null, min: 0 },
         courierCost: { type: Number, default: null, min: 0 },

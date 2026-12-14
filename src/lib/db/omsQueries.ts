@@ -4535,6 +4535,7 @@ export async function testCourierEndpointPing(provider: string, targetAction: 'w
 
 export interface CostDefaultsData {
     packagingCost: number;
+    adCost: number;
     extraExpense: number;
     technicalCost: number;
     courierCost: number;
@@ -4561,6 +4562,7 @@ export interface ProductSummaryItem {
     sellingPrice: number;
     purchasePrice: number | null;
     packagingCost: number;
+    adCost: number;
     extraExpense: number;
     technicalCost: number;
     courierCost: number;
@@ -4604,6 +4606,7 @@ export async function getCostDefaults(): Promise<CostDefaultsData> {
         const created = await CostDefaults.create({
             key: 'singleton',
             packagingCost: 20,
+            adCost: 0,
             extraExpense: 10,
             technicalCost: 5,
             courierCost: 80,
@@ -4630,6 +4633,7 @@ export async function getCostDefaults(): Promise<CostDefaultsData> {
 
     return {
         packagingCost: doc.packagingCost ?? 20,
+        adCost: doc.adCost ?? 0,
         extraExpense: doc.extraExpense ?? 10,
         technicalCost: doc.technicalCost ?? 5,
         courierCost: doc.courierCost ?? 80,
@@ -4664,6 +4668,9 @@ export async function saveCostDefaults(
     // Validation
     if (cleanData.packagingCost !== undefined && (typeof cleanData.packagingCost !== 'number' || !Number.isFinite(cleanData.packagingCost) || cleanData.packagingCost < 0)) {
         return { success: false, error: 'Packaging cost must be a non-negative finite number.' };
+    }
+    if (cleanData.adCost !== undefined && (typeof cleanData.adCost !== 'number' || !Number.isFinite(cleanData.adCost) || cleanData.adCost < 0)) {
+        return { success: false, error: 'Ad cost must be a non-negative finite number.' };
     }
     if (cleanData.extraExpense !== undefined && (typeof cleanData.extraExpense !== 'number' || !Number.isFinite(cleanData.extraExpense) || cleanData.extraExpense < 0)) {
         return { success: false, error: 'Extra expense must be a non-negative finite number.' };
@@ -4714,6 +4721,7 @@ export async function saveCostDefaults(
         updatedAt: new Date(),
     };
     if (cleanData.packagingCost !== undefined) setPayload.packagingCost = Number(cleanData.packagingCost);
+    if (cleanData.adCost !== undefined) setPayload.adCost = Number(cleanData.adCost);
     if (cleanData.extraExpense !== undefined) setPayload.extraExpense = Number(cleanData.extraExpense);
     if (cleanData.technicalCost !== undefined) setPayload.technicalCost = Number(cleanData.technicalCost);
     if (cleanData.courierCost !== undefined) setPayload.courierCost = Number(cleanData.courierCost);
@@ -4811,6 +4819,7 @@ export async function getProductCostRows(
 
         // Overrides & Defaults inheritance
         const packagingCost = pc?.packagingCost !== undefined && pc?.packagingCost !== null ? Number(pc.packagingCost) : defaults.packagingCost;
+        const adCost = pc?.adCost !== undefined && pc?.adCost !== null ? Number(pc.adCost) : defaults.adCost;
         const extraExpense = pc?.extraExpense !== undefined && pc?.extraExpense !== null ? Number(pc.extraExpense) : defaults.extraExpense;
         const technicalCost = pc?.technicalCost !== undefined && pc?.technicalCost !== null ? Number(pc.technicalCost) : defaults.technicalCost;
         const courierCost = pc?.courierCost !== undefined && pc?.courierCost !== null ? Number(pc.courierCost) : defaults.courierCost;
@@ -4847,6 +4856,7 @@ export async function getProductCostRows(
                 purchasePrice,
                 sellingPrice,
                 packagingCost,
+                adCost,
                 extraExpense,
                 technicalCost,
                 courierCost,
@@ -4870,6 +4880,7 @@ export async function getProductCostRows(
             sellingPrice,
             purchasePrice,
             packagingCost,
+            adCost,
             extraExpense,
             technicalCost,
             courierCost,
@@ -4914,6 +4925,7 @@ export async function getProductCostRows(
         sellingPrice: r.sellingPrice,
         purchasePrice: r.purchasePrice,
         packagingCost: r.packagingCost,
+        adCost: r.adCost ?? defaults.adCost,
         extraExpense: r.extraExpense,
         technicalCost: r.technicalCost,
         courierCost: r.courierCost,
@@ -4945,6 +4957,7 @@ export async function saveProductCost(
         sellingPrice?: number | null;
         purchasePrice?: number | null;
         packagingCost?: number | null;
+        adCost?: number | null;
         extraExpense?: number | null;
         technicalCost?: number | null;
         courierCost?: number | null;
@@ -4967,6 +4980,7 @@ export async function saveProductCost(
         'sellingPrice',
         'purchasePrice',
         'packagingCost',
+        'adCost',
         'extraExpense',
         'technicalCost',
         'courierCost',
@@ -5024,6 +5038,7 @@ export async function saveProductCost(
     const allowedCostFields = [
         'purchasePrice',
         'packagingCost',
+        'adCost',
         'extraExpense',
         'technicalCost',
         'courierCost',
@@ -5061,7 +5076,7 @@ export async function saveProductCost(
  */
 export async function bulkApplyCostDefaults(
     productIds: string[],
-    fields: string[] = ['packagingCost', 'extraExpense', 'technicalCost', 'courierCost', 'vatPercent', 'taxPercent', 'sellingPriceIncludesVat']
+    fields: string[] = ['packagingCost', 'adCost', 'extraExpense', 'technicalCost', 'courierCost', 'vatPercent', 'taxPercent', 'sellingPriceIncludesVat']
 ): Promise<{ success: boolean; updatedCount: number; error?: string }> {
     const admin = await verifyAdminAuth();
     await connectToDatabase();
@@ -5072,6 +5087,7 @@ export async function bulkApplyCostDefaults(
 
     const allowedBulkFields = new Set([
         'packagingCost',
+        'adCost',
         'extraExpense',
         'technicalCost',
         'courierCost',
@@ -5100,6 +5116,7 @@ export async function bulkApplyCostDefaults(
     };
 
     if (validFields.includes('packagingCost')) updatePayload.packagingCost = defaults.packagingCost;
+    if (validFields.includes('adCost')) updatePayload.adCost = defaults.adCost;
     if (validFields.includes('extraExpense')) updatePayload.extraExpense = defaults.extraExpense;
     if (validFields.includes('technicalCost')) updatePayload.technicalCost = defaults.technicalCost;
     if (validFields.includes('courierCost')) updatePayload.courierCost = defaults.courierCost;
