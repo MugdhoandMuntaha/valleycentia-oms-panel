@@ -20,6 +20,7 @@ import {
     resolveSocialLlmProvider,
     shouldAutoCreateSocialOrder,
 } from './extractor';
+import { getMetaChannelCredentials, META_GRAPH_API_VERSION } from './metaGraph';
 import type {
     CatalogProductCandidate,
     NormalizedInboundMessage,
@@ -27,6 +28,7 @@ import type {
     SocialConversationDto,
     SocialConversationStatus,
     SocialIntegrationStatus,
+    SocialMessageDto,
     SocialOrderOverrides,
 } from './types';
 
@@ -35,10 +37,24 @@ const CONVERSATION_WINDOW_MS = 48 * 60 * 60 * 1000; // 48 hours
 export function getSocialIntegrationStatus(): SocialIntegrationStatus {
     const provider = resolveSocialLlmProvider(process.env);
     const minConfidenceRaw = Number(process.env.SOCIAL_AI_MIN_CONFIDENCE || '0.78');
+    const omsOrigin = (
+        process.env.NEXT_PUBLIC_OMS_URL ||
+        process.env.NEXTAUTH_URL ||
+        'https://oms-valleycentia.vercel.app'
+    )
+        .trim()
+        .replace(/\/admin\/?$/, '')
+        .replace(/\/+$/, '');
+
     return {
         metaAppSecretConfigured: Boolean(process.env.META_APP_SECRET?.trim()),
         metaVerifyTokenConfigured: Boolean(process.env.META_WEBHOOK_VERIFY_TOKEN?.trim()),
         twilioAuthTokenConfigured: Boolean(process.env.TWILIO_AUTH_TOKEN?.trim()),
+        whatsappOutboundConfigured: getMetaChannelCredentials('whatsapp').configured,
+        messengerOutboundConfigured: getMetaChannelCredentials('messenger').configured,
+        instagramOutboundConfigured: getMetaChannelCredentials('instagram').configured,
+        metaGraphVersion: META_GRAPH_API_VERSION,
+        publicWebhookUrl: `${omsOrigin}/api/webhooks/social/meta`,
         llmProvider: provider ? `${provider.type} (${provider.model})` : null,
         autoCreateEnabled: (process.env.SOCIAL_AI_AUTO_CREATE || '').toLowerCase() === 'true',
         minConfidence: Number.isFinite(minConfidenceRaw) ? minConfidenceRaw : 0.78,
@@ -51,27 +67,34 @@ export async function loadActiveCatalogCandidates(): Promise<CatalogProductCandi
         isActive: true,
         isDeleted: { $ne: true },
     })
-        .select('_id name sku basePrice stockQuantity sizes')
+        .select('_id name sku basePrice stockQuantity sizes images')
         .sort({ isFeatured: -1, createdAt: -1 })
         .limit(120)
         .lean();
 
-    return docs.map(p => ({
-        productId: String(p._id),
-        name: p.name,
-        sku: p.sku || null,
-        basePrice: Number(p.basePrice) || 0,
-        stockQuantity: Math.max(0, Number(p.stockQuantity) || 0),
-        sizes: (p.sizes || [])
-            .filter(s => s && s.isActive !== false)
-            .map(s => ({
-                sizeId: String(s._id),
-                label: s.label || s.mlValue || 'Standard',
-                mlValue: s.mlValue || null,
-                price: Number(s.price ?? p.basePrice) || 0,
-                stockQuantity: Math.max(0, Number(s.stockQuantity) || 0),
-            })),
-    }));
+    return docs.map(p => {
+        const imgs = Array.isArray((p as { images?: Array<{ url?: string; isPrimary?: boolean }> }).images)
+            ? (p as { images: Array<{ url?: string; isPrimary?: boolean }> }).images
+            : [];
+        const primaryImg = imgs.find(i => i?.isPrimary)?.url || imgs[0]?.url || null;
+        return {
+            productId: String(p._id),
+            name: p.name,
+            sku: p.sku || null,
+            basePrice: Number(p.basePrice) || 0,
+            stockQuantity: Math.max(0, Number(p.stockQuantity) || 0),
+            imageUrl: primaryImg,
+            sizes: (p.sizes || [])
+                .filter(s => s && s.isActive !== false)
+                .map(s => ({
+                    sizeId: String(s._id),
+                    label: s.label || s.mlValue || 'Standard',
+                    mlValue: s.mlValue || null,
+                    price: Number(s.price ?? p.basePrice) || 0,
+                    stockQuantity: Math.max(0, Number(s.stockQuantity) || 0),
+                })),
+        };
+    });
 }
 
 async function resolveShippingCostFromSettings(subtotal: number, city: string): Promise<number> {
@@ -650,5 +673,57 @@ export async function ingestSocialMessages(
         skippedDuplicates,
         ordersCreated,
         conversationIds: Array.from(touchedIds),
+    };
+}
+
+export async function appendMerchantReplyToConversation(
+    conversationId: string,
+    entry: {
+        externalMessageId: string;
+        text: string;
+        mediaUrls: string[];
+        timestamp?: Date;
+    }
+): Promise<{ message: SocialMessageDto; conversation: SocialConversationDto } | null> {
+    await connectToDatabase();
+    if (!mongoose.Types.ObjectId.isValid(conversationId)) {
+        return null;
+    }
+
+    const msgTimestamp = entry.timestamp || new Date();
+    const updated = await SocialConversation.findByIdAndUpdate(
+        conversationId,
+        {
+            $push: {
+                messages: {
+                    externalMessageId: entry.externalMessageId,
+                    role: 'merchant',
+                    text: entry.text,
+                    mediaUrls: entry.mediaUrls,
+                    timestamp: msgTimestamp,
+                },
+            },
+            $addToSet: {
+                processedMessageIds: entry.externalMessageId,
+            },
+            $set: {
+                lastMessageAt: msgTimestamp,
+            },
+        },
+        { new: true }
+    ).lean();
+
+    if (!updated) return null;
+
+    revalidatePath('/admin/social-orders');
+    return {
+        message: {
+            externalMessageId: entry.externalMessageId,
+            role: 'merchant',
+            text: entry.text,
+            mediaUrls: entry.mediaUrls,
+            timestamp: msgTimestamp.toISOString(),
+        },
+        conversation: mapSocialConversationToDto(updated),
     };
 }

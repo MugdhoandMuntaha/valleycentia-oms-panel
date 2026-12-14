@@ -23,6 +23,12 @@ import {
     Package,
     ChevronDown,
     ChevronUp,
+    Image as ImageIcon,
+    Paperclip,
+    X,
+    Copy,
+    Loader2,
+    FileText,
 } from 'lucide-react';
 import {
     getSocialOrdersDashboardAction,
@@ -30,8 +36,10 @@ import {
     reExtractSocialConversationAction,
     dismissSocialConversationAction,
     simulateSocialChatAction,
+    syncMetaInboxAction,
     type SocialOrdersDashboardData,
 } from '@/lib/social/actions';
+import { resolveDisplayMediaUrl, isLikelyPdfUrl, isLikelyVideoUrl } from '@/lib/social/mediaUrl';
 import type { SocialChannel, SocialConversationDto } from '@/lib/social/types';
 
 function formatChannelBadge(channel: SocialChannel) {
@@ -95,6 +103,18 @@ export default function SocialOrdersClient({ initialData }: { initialData: Socia
     const [editItems, setEditItems] = useState<EditableItem[]>([]);
     const [actionBusy, setActionBusy] = useState(false);
 
+    // Live Meta Reply & Inbox Sync state
+    const [syncingInbox, setSyncingInbox] = useState(false);
+    const [replyText, setReplyText] = useState('');
+    const [replyFile, setReplyFile] = useState<File | null>(null);
+    const [replyFilePreviewUrl, setReplyFilePreviewUrl] = useState<string | null>(null);
+    const [replyMediaUrl, setReplyMediaUrl] = useState('');
+    const [sendingReply, setSendingReply] = useState(false);
+    const [copiedWebhook, setCopiedWebhook] = useState(false);
+    const chatScrollRef = useRef<HTMLDivElement | null>(null);
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const lastPopulatedIdRef = useRef<string | null>(null);
+
     // Toast
     const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
     const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -130,13 +150,58 @@ export default function SocialOrdersClient({ initialData }: { initialData: Socia
     };
 
     useEffect(() => {
-        populateEditorFromConversation(selectedConv);
+        if (selectedId && lastPopulatedIdRef.current !== selectedId) {
+            lastPopulatedIdRef.current = selectedId;
+            populateEditorFromConversation(selectedConv);
+        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [selectedId, data.conversations.length]);
+    }, [selectedId, selectedConv]);
+
+    useEffect(() => {
+        if (!replyFile) {
+            setReplyFilePreviewUrl(null);
+            return;
+        }
+        if (replyFile.type.startsWith('image/')) {
+            const url = URL.createObjectURL(replyFile);
+            setReplyFilePreviewUrl(url);
+            return () => URL.revokeObjectURL(url);
+        }
+        setReplyFilePreviewUrl(null);
+    }, [replyFile]);
+
+    useEffect(() => {
+        if (chatScrollRef.current) {
+            chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+        }
+    }, [selectedId, selectedConv?.messages.length]);
+
+    // Quiet 8s polling for live incoming IG / Messenger / WhatsApp messages
+    useEffect(() => {
+        const timer = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+            if (actionBusy || sendingReply || simModalOpen || loadingList || syncingInbox) return;
+
+            getSocialOrdersDashboardAction({
+                channel: channelFilter === 'all' ? undefined : channelFilter,
+                status: statusFilter === 'all' ? undefined : statusFilter,
+                search: searchTerm.trim() || undefined,
+            })
+                .then(fresh => {
+                    setData(fresh);
+                })
+                .catch(() => {});
+        }, 8000);
+        return () => clearInterval(timer);
+    }, [channelFilter, statusFilter, searchTerm, actionBusy, sendingReply, simModalOpen, loadingList, syncingInbox]);
 
     const handleSelectConversation = (conv: SocialConversationDto) => {
         setSelectedId(conv.id);
+        lastPopulatedIdRef.current = conv.id;
         populateEditorFromConversation(conv);
+        setReplyText('');
+        setReplyFile(null);
+        setReplyMediaUrl('');
     };
 
     const fetchDashboard = async (
@@ -261,6 +326,9 @@ export default function SocialOrdersClient({ initialData }: { initialData: Socia
                 );
                 setSimModalOpen(false);
                 setSimMessage('');
+                if (res.conversationId) {
+                    lastPopulatedIdRef.current = null;
+                }
                 await fetchDashboard(channelFilter, statusFilter, searchTerm, res.conversationId);
                 router.refresh();
             } else {
@@ -270,6 +338,94 @@ export default function SocialOrdersClient({ initialData }: { initialData: Socia
             showToast('err', err instanceof Error ? err.message : 'Simulation failed');
         } finally {
             setSimSubmitting(false);
+        }
+    };
+
+    const handleSyncMetaInbox = async () => {
+        if (syncingInbox) return;
+        setSyncingInbox(true);
+        try {
+            const res = await syncMetaInboxAction();
+            if (res.errors.length > 0 && res.syncedChannels.length === 0) {
+                showToast('err', res.errors[0]);
+            } else {
+                const channelsLabel = res.syncedChannels.length > 0 ? res.syncedChannels.join(', ') : 'Meta';
+                showToast(
+                    'ok',
+                    `Synced ${channelsLabel}: ${res.processed} new message(s) imported${res.errors.length > 0 ? ` (${res.errors[0]})` : ''}.`
+                );
+                await fetchDashboard();
+            }
+        } catch (err) {
+            showToast('err', err instanceof Error ? err.message : 'Failed to sync Meta inbox');
+        } finally {
+            setSyncingInbox(false);
+        }
+    };
+
+    const handleSendReply = async (e?: React.FormEvent) => {
+        if (e) e.preventDefault();
+        if (!selectedConv || sendingReply) return;
+        const cleanText = replyText.trim();
+        const cleanMediaUrl = replyMediaUrl.trim();
+        if (!cleanText && !replyFile && !cleanMediaUrl) {
+            showToast('err', 'Type a reply message or attach a photo/file first.');
+            return;
+        }
+
+        setSendingReply(true);
+        try {
+            const form = new FormData();
+            form.append('conversationId', selectedConv.id);
+            if (cleanText) form.append('text', cleanText);
+            if (cleanMediaUrl) form.append('mediaUrl', cleanMediaUrl);
+            if (replyFile) form.append('file', replyFile);
+
+            const res = await fetch('/api/admin/social/reply', {
+                method: 'POST',
+                body: form,
+            });
+            const json = (await res.json().catch(() => ({}))) as {
+                ok?: boolean;
+                error?: string;
+                conversation?: SocialConversationDto;
+            };
+
+            if (!res.ok || !json.ok || !json.conversation) {
+                showToast('err', json.error || `Failed to send reply (HTTP ${res.status})`);
+                return;
+            }
+
+            setData(prev => ({
+                ...prev,
+                conversations: prev.conversations.map(c =>
+                    c.id === json.conversation!.id ? json.conversation! : c
+                ),
+            }));
+            setReplyText('');
+            setReplyFile(null);
+            setReplyMediaUrl('');
+            if (fileInputRef.current) fileInputRef.current.value = '';
+            showToast('ok', `Reply sent via ${selectedConv.channel.toUpperCase()}.`);
+        } catch (err) {
+            showToast('err', err instanceof Error ? err.message : 'Failed to send reply');
+        } finally {
+            setSendingReply(false);
+        }
+    };
+
+    const handleAttachProductFromCatalog = (productId: string) => {
+        const prod = data.catalog.find(p => p.productId === productId);
+        if (!prod) return;
+        const unit = prod.sizes[0]?.price ?? prod.basePrice;
+        const snippet = `${prod.name} — ৳${Math.ceil(unit).toLocaleString()}`;
+        setReplyText(prev => (prev.trim() ? `${prev.trim()}\n${snippet}` : snippet));
+        if (prod.imageUrl) {
+            const absUrl = prod.imageUrl.startsWith('http')
+                ? prod.imageUrl
+                : `https://valleycentia.vercel.app${prod.imageUrl.startsWith('/') ? '' : '/'}${prod.imageUrl}`;
+            setReplyFile(null);
+            setReplyMediaUrl(absUrl);
         }
     };
 
@@ -387,6 +543,28 @@ export default function SocialOrdersClient({ initialData }: { initialData: Socia
 
                     <button
                         type="button"
+                        onClick={() => void handleSyncMetaInbox()}
+                        disabled={syncingInbox}
+                        style={{
+                            padding: '8px 14px',
+                            borderRadius: 8,
+                            background: 'var(--color-info-bg)',
+                            border: '1px solid rgba(59, 130, 246, 0.35)',
+                            color: 'var(--color-info-text)',
+                            fontSize: 13,
+                            fontWeight: 700,
+                            cursor: syncingInbox ? 'not-allowed' : 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                        }}
+                    >
+                        {syncingInbox ? <Loader2 size={14} style={{ animation: 'spin 1s linear infinite' }} /> : <RefreshCw size={14} />}
+                        Sync Meta Inbox
+                    </button>
+
+                    <button
+                        type="button"
                         onClick={() => setSimModalOpen(true)}
                         style={{
                             padding: '8px 14px',
@@ -455,6 +633,21 @@ export default function SocialOrdersClient({ initialData }: { initialData: Socia
                                 key: 'TWILIO_AUTH_TOKEN',
                             },
                             {
+                                label: 'WhatsApp Cloud Outbound API',
+                                ok: data.integrationStatus.whatsappOutboundConfigured,
+                                key: 'WHATSAPP_ACCESS_TOKEN + WHATSAPP_PHONE_NUMBER_ID',
+                            },
+                            {
+                                label: 'Facebook Messenger Outbound API',
+                                ok: data.integrationStatus.messengerOutboundConfigured,
+                                key: 'META_PAGE_ACCESS_TOKEN + META_PAGE_ID',
+                            },
+                            {
+                                label: 'Instagram DM Outbound API',
+                                ok: data.integrationStatus.instagramOutboundConfigured,
+                                key: 'META_INSTAGRAM_ACCESS_TOKEN + META_INSTAGRAM_ACCOUNT_ID',
+                            },
+                            {
                                 label: data.integrationStatus.llmProvider
                                     ? `AI LLM: ${data.integrationStatus.llmProvider}`
                                     : 'AI LLM: Multilingual Heuristic Fallback (Optional LLM Key)',
@@ -480,10 +673,35 @@ export default function SocialOrdersClient({ initialData }: { initialData: Socia
                             </div>
                         ))}
                     </div>
-                    <div style={{ fontSize: 12, color: 'var(--color-text-muted)', display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        <div>
-                            <strong>Meta Webhook Endpoint (IG / Messenger / WhatsApp Cloud):</strong>{' '}
-                            <code>/api/webhooks/social/meta</code>
+                    <div style={{ fontSize: 12, color: 'var(--color-text-muted)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <strong>Meta Webhook Callback URL ({data.integrationStatus.metaGraphVersion}):</strong>
+                            <code style={{ padding: '2px 6px', borderRadius: 4, background: 'var(--color-bg-tertiary)' }}>
+                                {data.integrationStatus.publicWebhookUrl}
+                            </code>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    void navigator.clipboard.writeText(data.integrationStatus.publicWebhookUrl);
+                                    setCopiedWebhook(true);
+                                    setTimeout(() => setCopiedWebhook(false), 2000);
+                                }}
+                                style={{
+                                    padding: '2px 8px',
+                                    borderRadius: 6,
+                                    border: '1px solid var(--color-border)',
+                                    background: 'var(--color-bg-tertiary)',
+                                    color: 'var(--color-text-secondary)',
+                                    fontSize: 11,
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                }}
+                            >
+                                <Copy size={11} />
+                                {copiedWebhook ? 'Copied' : 'Copy'}
+                            </button>
                         </div>
                         <div>
                             <strong>Twilio WhatsApp Endpoint:</strong>{' '}
@@ -802,40 +1020,300 @@ export default function SocialOrdersClient({ initialData }: { initialData: Socia
                             </div>
                         )}
 
-                        {/* Chat Transcript */}
+                        {/* Chat Transcript & Live Reply Composer */}
                         <div style={{ marginBottom: 18 }}>
-                            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: 8, textTransform: 'uppercase' }}>
-                                Chat Transcript ({selectedConv.messages.length} messages)
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>
+                                    Live {selectedConv.channel.toUpperCase()} Chat ({selectedConv.messages.length} messages)
+                                </span>
+                                <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>
+                                    Auto-refreshes every 8s
+                                </span>
                             </div>
-                            <div style={{
-                                background: 'var(--color-bg, #0a0a0b)',
-                                border: '1px solid var(--color-border)',
-                                borderRadius: 10,
-                                padding: 12,
-                                maxHeight: 220,
-                                overflowY: 'auto',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: 8,
-                            }}>
-                                {selectedConv.messages.map((m, i) => (
-                                    <div key={`${m.externalMessageId}-${i}`} style={{
-                                        padding: '8px 10px',
+
+                            <div
+                                ref={chatScrollRef}
+                                style={{
+                                    background: 'var(--color-bg)',
+                                    border: '1px solid var(--color-border)',
+                                    borderRadius: 10,
+                                    padding: 12,
+                                    minHeight: 200,
+                                    maxHeight: 340,
+                                    overflowY: 'auto',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: 10,
+                                }}
+                            >
+                                {selectedConv.messages.map((m, i) => {
+                                    const isMerchant = m.role === 'merchant';
+                                    return (
+                                        <div
+                                            key={`${m.externalMessageId}-${i}`}
+                                            style={{
+                                                alignSelf: isMerchant ? 'flex-end' : 'flex-start',
+                                                maxWidth: '82%',
+                                                padding: '9px 12px',
+                                                borderRadius: 10,
+                                                background: isMerchant ? 'var(--color-badge-gold-bg)' : 'var(--color-bg-secondary)',
+                                                border: `1px solid ${isMerchant ? 'var(--color-badge-gold-border)' : 'var(--color-border)'}`,
+                                                color: 'var(--color-text-primary)',
+                                                fontSize: 13,
+                                            }}
+                                        >
+                                            <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginBottom: 4, display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+                                                <strong>{isMerchant ? 'Store Reply' : (selectedConv.senderName || 'Customer')}</strong>
+                                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                                    <Clock size={10} /> {new Date(m.timestamp).toLocaleString()}
+                                                </span>
+                                            </div>
+                                            {m.text && <div style={{ whiteSpace: 'pre-wrap' }}>{m.text}</div>}
+                                            {Array.isArray(m.mediaUrls) && m.mediaUrls.length > 0 && (
+                                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: m.text ? 8 : 0 }}>
+                                                    {m.mediaUrls.map((rawUrl, mIdx) => {
+                                                        const resolved = resolveDisplayMediaUrl(rawUrl);
+                                                        if (!resolved) return null;
+                                                        if (isLikelyVideoUrl(resolved)) {
+                                                            return (
+                                                                <video
+                                                                    key={mIdx}
+                                                                    src={resolved}
+                                                                    controls
+                                                                    style={{ maxWidth: 240, maxHeight: 180, borderRadius: 8, border: '1px solid var(--color-border)' }}
+                                                                />
+                                                            );
+                                                        }
+                                                        if (isLikelyPdfUrl(resolved)) {
+                                                            return (
+                                                                <a
+                                                                    key={mIdx}
+                                                                    href={resolved}
+                                                                    target="_blank"
+                                                                    rel="noopener noreferrer"
+                                                                    style={{
+                                                                        display: 'inline-flex',
+                                                                        alignItems: 'center',
+                                                                        gap: 6,
+                                                                        padding: '6px 10px',
+                                                                        borderRadius: 8,
+                                                                        background: 'var(--color-bg-tertiary)',
+                                                                        border: '1px solid var(--color-border)',
+                                                                        color: 'var(--color-text-primary)',
+                                                                        fontSize: 12,
+                                                                        textDecoration: 'none',
+                                                                    }}
+                                                                >
+                                                                    <FileText size={14} /> Open PDF / Document
+                                                                </a>
+                                                            );
+                                                        }
+                                                        return (
+                                                            <a key={mIdx} href={resolved} target="_blank" rel="noopener noreferrer">
+                                                                <img
+                                                                    src={resolved}
+                                                                    alt="Chat attachment"
+                                                                    style={{
+                                                                        maxWidth: 220,
+                                                                        maxHeight: 180,
+                                                                        objectFit: 'cover',
+                                                                        borderRadius: 8,
+                                                                        border: '1px solid var(--color-border)',
+                                                                        display: 'block',
+                                                                    }}
+                                                                />
+                                                            </a>
+                                                        );
+                                                    })}
+                                                </div>
+                                            )}
+                                            {!m.text && (!m.mediaUrls || m.mediaUrls.length === 0) && (
+                                                <div style={{ color: 'var(--color-text-muted)' }}>(Media attachment)</div>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+
+                            {/* Outbound credentials notice if live Meta channel is not configured yet */}
+                            {!selectedConv.threadId.startsWith('sim_') &&
+                                ((selectedConv.channel === 'whatsapp' && !data.integrationStatus.whatsappOutboundConfigured) ||
+                                    (selectedConv.channel === 'messenger' && !data.integrationStatus.messengerOutboundConfigured) ||
+                                    (selectedConv.channel === 'instagram' && !data.integrationStatus.instagramOutboundConfigured)) && (
+                                    <div style={{
+                                        marginTop: 8,
+                                        padding: '8px 12px',
                                         borderRadius: 8,
-                                        background: m.role === 'customer' ? 'var(--color-bg-secondary)' : 'rgba(245, 197, 24, 0.1)',
-                                        border: '1px solid var(--color-border)',
-                                        fontSize: 13,
+                                        background: 'var(--color-warning-bg)',
+                                        border: '1px solid rgba(245, 158, 11, 0.35)',
+                                        color: 'var(--color-warning-text)',
+                                        fontSize: 12,
                                     }}>
-                                        <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginBottom: 4, display: 'flex', justifyContent: 'space-between' }}>
-                                            <strong>{m.role === 'customer' ? 'Customer' : 'Store Reply'}</strong>
-                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                                <Clock size={10} /> {new Date(m.timestamp).toLocaleString()}
+                                        Outbound {selectedConv.channel.toUpperCase()} token is not configured in Vercel yet — open <strong>Webhook &amp; AI Setup</strong> above to see the required env vars.
+                                    </div>
+                                )}
+
+                            {/* Direct Reply Form (Text + Photo / File + Catalog Product) */}
+                            <form
+                                onSubmit={handleSendReply}
+                                style={{
+                                    marginTop: 10,
+                                    padding: 10,
+                                    borderRadius: 10,
+                                    background: 'var(--color-bg-tertiary)',
+                                    border: '1px solid var(--color-border)',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: 8,
+                                }}
+                            >
+                                {(replyFile || replyMediaUrl) && (
+                                    <div style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: 10,
+                                        padding: '6px 10px',
+                                        borderRadius: 8,
+                                        background: 'var(--color-bg-secondary)',
+                                        border: '1px solid var(--color-border)',
+                                        fontSize: 12,
+                                    }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                                            {replyFilePreviewUrl || replyMediaUrl ? (
+                                                <img
+                                                    src={replyFilePreviewUrl || replyMediaUrl}
+                                                    alt="Attachment preview"
+                                                    style={{ width: 34, height: 34, objectFit: 'cover', borderRadius: 6 }}
+                                                />
+                                            ) : (
+                                                <Paperclip size={14} />
+                                            )}
+                                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--color-text-primary)' }}>
+                                                {replyFile ? replyFile.name : replyMediaUrl}
                                             </span>
                                         </div>
-                                        <div style={{ whiteSpace: 'pre-wrap' }}>{m.text || '(Media attachment)'}</div>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setReplyFile(null);
+                                                setReplyMediaUrl('');
+                                                if (fileInputRef.current) fileInputRef.current.value = '';
+                                            }}
+                                            aria-label="Remove attachment"
+                                            style={{
+                                                background: 'transparent',
+                                                border: 'none',
+                                                color: 'var(--color-text-muted)',
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            <X size={14} />
+                                        </button>
                                     </div>
-                                ))}
-                            </div>
+                                )}
+
+                                <textarea
+                                    rows={2}
+                                    value={replyText}
+                                    onChange={e => setReplyText(e.target.value)}
+                                    onKeyDown={e => {
+                                        if (e.key === 'Enter' && !e.shiftKey) {
+                                            e.preventDefault();
+                                            void handleSendReply();
+                                        }
+                                    }}
+                                    placeholder={`Reply directly via ${selectedConv.channel.toUpperCase()} (Enter to send, Shift+Enter for new line)...`}
+                                    disabled={sendingReply}
+                                    style={{ ...inputStyle, resize: 'vertical', background: 'var(--color-bg)' }}
+                                />
+
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                        <input
+                                            ref={fileInputRef}
+                                            type="file"
+                                            accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,application/pdf"
+                                            style={{ display: 'none' }}
+                                            onChange={e => {
+                                                const f = e.target.files?.[0] || null;
+                                                if (f) {
+                                                    setReplyMediaUrl('');
+                                                    setReplyFile(f);
+                                                }
+                                            }}
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => fileInputRef.current?.click()}
+                                            disabled={sendingReply}
+                                            style={{
+                                                padding: '6px 10px',
+                                                borderRadius: 8,
+                                                background: 'var(--color-bg-secondary)',
+                                                border: '1px solid var(--color-border)',
+                                                color: 'var(--color-text-primary)',
+                                                fontSize: 12,
+                                                fontWeight: 600,
+                                                cursor: 'pointer',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: 5,
+                                            }}
+                                        >
+                                            <ImageIcon size={13} /> Photo / File
+                                        </button>
+
+                                        {data.catalog.length > 0 && (
+                                            <select
+                                                defaultValue=""
+                                                onChange={e => {
+                                                    if (e.target.value) {
+                                                        handleAttachProductFromCatalog(e.target.value);
+                                                        e.target.value = '';
+                                                    }
+                                                }}
+                                                disabled={sendingReply}
+                                                style={{ ...inputStyle, width: 190, padding: '6px 8px', fontSize: 12 }}
+                                                aria-label="Send catalog product"
+                                            >
+                                                <option value="">+ Share Product &amp; Photo</option>
+                                                {data.catalog.map(p => (
+                                                    <option key={p.productId} value={p.productId}>
+                                                        {p.name} (৳{p.sizes[0]?.price ?? p.basePrice})
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        )}
+                                    </div>
+
+                                    <button
+                                        type="submit"
+                                        disabled={sendingReply || (!replyText.trim() && !replyFile && !replyMediaUrl.trim())}
+                                        style={{
+                                            padding: '7px 14px',
+                                            borderRadius: 8,
+                                            background: 'var(--color-accent)',
+                                            color: '#0a0a0b',
+                                            border: 'none',
+                                            fontSize: 12,
+                                            fontWeight: 700,
+                                            cursor: sendingReply ? 'not-allowed' : 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: 6,
+                                            opacity: sendingReply || (!replyText.trim() && !replyFile && !replyMediaUrl.trim()) ? 0.6 : 1,
+                                        }}
+                                    >
+                                        {sendingReply ? (
+                                            <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} />
+                                        ) : (
+                                            <Send size={13} />
+                                        )}
+                                        {sendingReply ? 'Sending...' : `Send via ${selectedConv.channel.toUpperCase()}`}
+                                    </button>
+                                </div>
+                            </form>
                         </div>
 
                         {/* Extracted Order Details Editor */}

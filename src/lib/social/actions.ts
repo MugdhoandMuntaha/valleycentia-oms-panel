@@ -8,6 +8,7 @@ import SocialConversation from '@/lib/models/SocialConversation';
 import { verifyAdminSession } from '@/lib/serverAuth';
 import { sanitizeNoSql } from '@/lib/sanitize';
 import { extractOrderFromConversation } from './extractor';
+import { fetchMetaInboxMessages } from './metaGraph';
 import {
     createOrderFromSocialConversation,
     getSocialIntegrationStatus,
@@ -251,5 +252,47 @@ export async function simulateSocialChatAction(rawInput: {
         processed: res.processed,
         ordersCreated: res.ordersCreated,
         conversationId: res.conversationIds[0],
+    };
+}
+
+export async function syncMetaInboxAction(): Promise<{
+    success: boolean;
+    processed: number;
+    skippedDuplicates: number;
+    syncedChannels: SocialChannel[];
+    errors: string[];
+}> {
+    await verifyAdminSession();
+
+    const syncRes = await fetchMetaInboxMessages();
+    if (syncRes.syncedChannels.length === 0 && syncRes.errors.length === 0) {
+        return {
+            success: false,
+            processed: 0,
+            skippedDuplicates: 0,
+            syncedChannels: [],
+            errors: [
+                'Set META_PAGE_ACCESS_TOKEN + META_PAGE_ID (or META_INSTAGRAM_ACCESS_TOKEN) in OMS env to sync Messenger/Instagram inbox threads.',
+            ],
+        };
+    }
+
+    if (syncRes.messages.length === 0) {
+        return {
+            success: syncRes.errors.length === 0,
+            processed: 0,
+            skippedDuplicates: 0,
+            syncedChannels: syncRes.syncedChannels,
+            errors: syncRes.errors,
+        };
+    }
+
+    const ingestRes = await ingestSocialMessages(syncRes.messages);
+    return {
+        success: syncRes.errors.length === 0,
+        processed: ingestRes.processed,
+        skippedDuplicates: ingestRes.skippedDuplicates,
+        syncedChannels: syncRes.syncedChannels,
+        errors: syncRes.errors,
     };
 }

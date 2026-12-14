@@ -30,6 +30,7 @@ export interface CatalogProductCandidate {
     sku: string | null;
     basePrice: number;
     stockQuantity: number;
+    imageUrl?: string | null;
     sizes: CatalogSizeCandidate[];
 }
 
@@ -90,6 +91,11 @@ export interface SocialIntegrationStatus {
     metaAppSecretConfigured: boolean;
     metaVerifyTokenConfigured: boolean;
     twilioAuthTokenConfigured: boolean;
+    whatsappOutboundConfigured: boolean;
+    messengerOutboundConfigured: boolean;
+    instagramOutboundConfigured: boolean;
+    metaGraphVersion: string;
+    publicWebhookUrl: string;
     llmProvider: string | null;
     autoCreateEnabled: boolean;
     minConfidence: number;

@@ -46,9 +46,11 @@ import { normalizeBdPhone } from '@/lib/fraud/phone';
 import { VALID_ORDER_TRANSITIONS } from '@/lib/constants/orderTransitions';
 import {
     updateOrderStatusInternal,
+    undoOrderStatusInternal,
     syncCourierStatusInternal,
     autoAssignOrdersInternal,
 } from '@/lib/db/omsInternal';
+import type { StatusUndoDescriptor } from '@/lib/constants/statusUndo';
 
 // Prevent tree-shaking from removing these models so they register in Mongoose populate
 const _mongooseModelRegistryGuard = [
@@ -910,7 +912,7 @@ export async function updateOrderStatus(
     status: string,
     note?: string,
     customChangedBy?: string
-): Promise<{ error: string | null }> {
+): Promise<{ error: string | null; undo?: StatusUndoDescriptor }> {
     const adminInfo = await verifyAdminAuth();
     await connectToDatabase();
 
@@ -924,6 +926,28 @@ export async function updateOrderStatus(
         name: adminInfo.name,
         isSystem: false,
     });
+}
+
+export async function undoOrderStatus(
+    orderId: string,
+    expectedNewStatus: string,
+    previousStatus: string,
+    historyEntryId?: string
+): Promise<{ error: string | null; restoredStatus?: string }> {
+    const adminInfo = await verifyAdminAuth();
+    await connectToDatabase();
+
+    return undoOrderStatusInternal(
+        orderId,
+        expectedNewStatus,
+        previousStatus,
+        {
+            userId: adminInfo.userId,
+            name: adminInfo.name,
+            isSystem: false,
+        },
+        historyEntryId
+    );
 }
 
 export async function updateOrderPaymentStatus(id: string, paymentStatus: string): Promise<{ error: string | null }> {
@@ -1049,6 +1073,7 @@ export async function updateOrderTracking(
 export interface BulkOperationResult {
     successful: string[];
     failed: { id: string; error: string }[];
+    undoItems?: StatusUndoDescriptor[];
 }
 
 export async function bulkUpdateStatus(
@@ -1057,7 +1082,7 @@ export async function bulkUpdateStatus(
     note?: string
 ): Promise<BulkOperationResult> {
     const admin = await verifyAdminAuth();
-    const result: BulkOperationResult = { successful: [], failed: [] };
+    const result: BulkOperationResult = { successful: [], failed: [], undoItems: [] };
 
     for (const id of ids) {
         try {
@@ -1066,6 +1091,9 @@ export async function bulkUpdateStatus(
                 result.failed.push({ id, error: res.error });
             } else {
                 result.successful.push(id);
+                if (res.undo) {
+                    result.undoItems?.push(res.undo);
+                }
             }
         } catch (err) {
             result.failed.push({ id, error: err instanceof Error ? err.message : 'Failed update' });
@@ -1074,6 +1102,50 @@ export async function bulkUpdateStatus(
 
     revalidatePath('/admin/orders');
     return result;
+}
+
+export async function bulkUndoOrderStatus(
+    items: Array<{
+        orderId: string;
+        expectedNewStatus: string;
+        previousStatus: string;
+        historyEntryId?: string;
+    }>
+): Promise<{ restored: string[]; failed: { id: string; error: string }[] }> {
+    const admin = await verifyAdminAuth();
+    await connectToDatabase();
+
+    const restored: string[] = [];
+    const failed: { id: string; error: string }[] = [];
+
+    for (const item of items) {
+        try {
+            const res = await undoOrderStatusInternal(
+                item.orderId,
+                item.expectedNewStatus,
+                item.previousStatus,
+                {
+                    userId: admin.userId,
+                    name: admin.name,
+                    isSystem: false,
+                },
+                item.historyEntryId
+            );
+            if (res.error) {
+                failed.push({ id: item.orderId, error: res.error });
+            } else {
+                restored.push(item.orderId);
+            }
+        } catch (err) {
+            failed.push({
+                id: item.orderId,
+                error: err instanceof Error ? err.message : 'Failed undo',
+            });
+        }
+    }
+
+    revalidatePath('/admin/orders');
+    return { restored, failed };
 }
 
 export async function bulkAssign(

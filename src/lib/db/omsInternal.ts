@@ -10,6 +10,11 @@ import SiteSetting from '@/lib/models/SiteSetting';
 import CourierEvent from '@/lib/models/CourierEvent';
 import OmsAgent from '@/lib/models/OmsAgent';
 import { VALID_ORDER_TRANSITIONS, PARTIAL_DELIVERY_POINTS_MODE } from '@/lib/constants/orderTransitions';
+import {
+    STATUS_UNDO_WINDOW_MS,
+    StatusUndoDescriptor,
+    validateStatusUndoEligibility,
+} from '@/lib/constants/statusUndo';
 import { notifyStorefront } from '@/lib/sync';
 import { getCourierAdapter } from '@/lib/couriers';
 import { CourierProvider } from '@/lib/couriers/types';
@@ -184,7 +189,7 @@ export async function updateOrderStatusInternal(
         skipHandledIncrement?: boolean;
         skipStorefrontSync?: boolean;
     }
-): Promise<{ error: string | null }> {
+): Promise<{ error: string | null; undo?: StatusUndoDescriptor }> {
     await connectToDatabase();
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
@@ -215,6 +220,7 @@ export async function updateOrderStatusInternal(
                 : null;
 
         const isSystemActor = Boolean(actor.isSystem);
+        const changedAt = new Date();
         const noteText =
             note ||
             (isSystemActor
@@ -226,7 +232,7 @@ export async function updateOrderStatusInternal(
                 status: targetStatus,
                 note: noteText,
                 changedBy: validUserObjectId,
-                createdAt: new Date(),
+                createdAt: changedAt,
             },
         };
 
@@ -235,10 +241,10 @@ export async function updateOrderStatusInternal(
         };
 
         if (targetStatus === 'delivered') {
-            setPayload.deliveredAt = new Date();
+            setPayload.deliveredAt = changedAt;
         }
         if (targetStatus === 'cancelled') {
-            setPayload.cancelledAt = new Date();
+            setPayload.cancelledAt = changedAt;
             if (note) setPayload.cancellationReason = note;
         }
 
@@ -273,6 +279,24 @@ export async function updateOrderStatusInternal(
         if (!updatedOrd) {
             return { error: 'Order status was concurrently modified. Please refresh and try again.' };
         }
+
+        const lastHist =
+            Array.isArray(updatedOrd.statusHistory) && updatedOrd.statusHistory.length > 0
+                ? updatedOrd.statusHistory[updatedOrd.statusHistory.length - 1]
+                : null;
+
+        const undoDescriptor: StatusUndoDescriptor | undefined =
+            !isSystemActor && currentStatus !== targetStatus
+                ? {
+                      orderId: String(updatedOrd._id),
+                      orderNumber: updatedOrd.orderNumber,
+                      previousStatus: currentStatus,
+                      newStatus: targetStatus,
+                      changedAt: changedAt.toISOString(),
+                      expiresAt: new Date(changedAt.getTime() + STATUS_UNDO_WINDOW_MS).toISOString(),
+                      historyEntryId: lastHist?._id ? String(lastHist._id) : undefined,
+                  }
+                : undefined;
 
         // Post-commit side effects: Rewards & Atomic Stock Restoration
         if (targetStatus === 'delivered' && updatedOrd.userId) {
@@ -390,10 +414,288 @@ export async function updateOrderStatusInternal(
             });
         }
 
-        return { error: null };
+        return { error: null, undo: undoDescriptor };
     } catch (err) {
         console.error('Error updating order status:', err);
         return { error: err instanceof Error ? err.message : 'Failed to update order status' };
+    }
+}
+
+interface DeductedStockRecord {
+    productId: mongoose.Types.ObjectId;
+    sizeId?: mongoose.Types.ObjectId | null;
+    qty: number;
+    stockAfter: number;
+}
+
+async function reDeductOrderStockOnUndo(ord: {
+    _id: mongoose.Types.ObjectId;
+    orderItems?: Array<{
+        productId?: mongoose.Types.ObjectId;
+        sizeId?: mongoose.Types.ObjectId | null;
+        quantity?: number;
+    }>;
+}): Promise<{
+    ok: boolean;
+    error?: string;
+    records: DeductedStockRecord[];
+    rollback: () => Promise<void>;
+}> {
+    const records: DeductedStockRecord[] = [];
+
+    const rollback = async () => {
+        for (const rec of records) {
+            try {
+                if (rec.sizeId) {
+                    const reverted = await Product.findOneAndUpdate(
+                        { _id: rec.productId, 'sizes._id': rec.sizeId },
+                        { $inc: { 'sizes.$.stockQuantity': rec.qty }, $set: { inStock: true } },
+                        { new: true }
+                    ).lean();
+                    if (reverted) {
+                        const variantSum = Array.isArray(reverted.sizes)
+                            ? reverted.sizes.reduce((sum: number, s: { stockQuantity?: number }) => sum + (Number(s.stockQuantity) || 0), 0)
+                            : 0;
+                        await Product.updateOne(
+                            { _id: rec.productId },
+                            { $set: { stockQuantity: variantSum, inStock: variantSum > 0 } }
+                        );
+                    }
+                } else {
+                    await Product.updateOne(
+                        { _id: rec.productId },
+                        { $inc: { stockQuantity: rec.qty }, $set: { inStock: true } }
+                    );
+                }
+            } catch (rbErr) {
+                console.error('[OMS Undo Stock] Rollback failed for product', String(rec.productId), rbErr);
+            }
+        }
+    };
+
+    for (const item of ord.orderItems || []) {
+        if (!item.productId) continue;
+        const qty = Math.max(1, Number(item.quantity) || 1);
+
+        if (item.sizeId) {
+            const updatedProd = await Product.findOneAndUpdate(
+                {
+                    _id: item.productId,
+                    sizes: { $elemMatch: { _id: item.sizeId, stockQuantity: { $gte: qty } } },
+                },
+                { $inc: { 'sizes.$.stockQuantity': -qty } },
+                { new: true }
+            ).lean();
+
+            if (!updatedProd) {
+                await rollback();
+                return {
+                    ok: false,
+                    error: 'Cannot undo cancellation: insufficient stock remaining for one or more items.',
+                    records: [],
+                    rollback,
+                };
+            }
+
+            const variantSum = Array.isArray(updatedProd.sizes)
+                ? updatedProd.sizes.reduce((sum: number, s: { stockQuantity?: number }) => sum + (Number(s.stockQuantity) || 0), 0)
+                : 0;
+            const matchedVariant = Array.isArray(updatedProd.sizes)
+                ? updatedProd.sizes.find((s: { _id?: unknown }) => String(s._id) === String(item.sizeId))
+                : undefined;
+            const stockAfter = Number((matchedVariant as { stockQuantity?: number } | undefined)?.stockQuantity) || 0;
+
+            await Product.updateOne(
+                { _id: item.productId },
+                { $set: { stockQuantity: variantSum, inStock: variantSum > 0 } }
+            );
+
+            records.push({ productId: item.productId, sizeId: item.sizeId, qty, stockAfter });
+        } else {
+            const updatedProd = await Product.findOneAndUpdate(
+                { _id: item.productId, stockQuantity: { $gte: qty } },
+                { $inc: { stockQuantity: -qty } },
+                { new: true }
+            ).lean();
+
+            if (!updatedProd) {
+                await rollback();
+                return {
+                    ok: false,
+                    error: 'Cannot undo cancellation: insufficient stock remaining for one or more items.',
+                    records: [],
+                    rollback,
+                };
+            }
+
+            const stockAfter = Number(updatedProd.stockQuantity) || 0;
+            await Product.updateOne(
+                { _id: item.productId },
+                { $set: { inStock: stockAfter > 0 } }
+            );
+
+            records.push({ productId: item.productId, sizeId: null, qty, stockAfter });
+        }
+    }
+
+    return { ok: true, records, rollback };
+}
+
+/**
+ * Reverts the immediately preceding staff order status change if within the 10-second undo window.
+ */
+export async function undoOrderStatusInternal(
+    orderId: string,
+    expectedNewStatus: string,
+    previousStatus: string,
+    actor: InternalActor = { userId: null, name: 'system', isSystem: true },
+    historyEntryId?: string
+): Promise<{ error: string | null; restoredStatus?: string }> {
+    await connectToDatabase();
+
+    if (!mongoose.Types.ObjectId.isValid(orderId)) {
+        return { error: 'Invalid order ID' };
+    }
+
+    try {
+        const ord = await Order.findOne({ _id: orderId, isDeleted: { $ne: true } });
+        if (!ord) {
+            return { error: 'Order not found' };
+        }
+
+        const currentStatus = (ord.status || 'pending').toLowerCase();
+        const expectedNew = (expectedNewStatus || '').toLowerCase();
+        const targetPrev = (previousStatus || '').toLowerCase();
+
+        const lastHist =
+            Array.isArray(ord.statusHistory) && ord.statusHistory.length > 0
+                ? ord.statusHistory[ord.statusHistory.length - 1]
+                : null;
+        const lastHistCreatedMs = lastHist?.createdAt ? new Date(lastHist.createdAt).getTime() : NaN;
+
+        const validation = validateStatusUndoEligibility({
+            currentStatus,
+            expectedNewStatus: expectedNew,
+            targetPreviousStatus: targetPrev,
+            latestHistoryEntry: lastHist
+                ? {
+                      id: lastHist._id ? String(lastHist._id) : undefined,
+                      note: lastHist.note ?? null,
+                      createdAtMs: Number.isFinite(lastHistCreatedMs) ? lastHistCreatedMs : undefined,
+                  }
+                : null,
+            expectedHistoryEntryId: historyEntryId,
+            nowMs: Date.now(),
+        });
+
+        if (!validation.eligible) {
+            return { error: validation.error };
+        }
+
+        const needsStockReDeduct =
+            (expectedNew === 'cancelled' || expectedNew === 'return_received') &&
+            targetPrev !== 'cancelled' &&
+            targetPrev !== 'return_received' &&
+            Boolean(ord.stockDeducted) &&
+            Boolean(ord.stockRestored);
+
+        let stockRes: Awaited<ReturnType<typeof reDeductOrderStockOnUndo>> | null = null;
+        if (needsStockReDeduct) {
+            stockRes = await reDeductOrderStockOnUndo(ord);
+            if (!stockRes.ok) {
+                return { error: stockRes.error || 'Failed to restore inventory while undoing cancellation.' };
+            }
+        }
+
+        const validUserObjectId =
+            actor.userId && mongoose.Types.ObjectId.isValid(actor.userId)
+                ? new mongoose.Types.ObjectId(actor.userId)
+                : null;
+
+        const setPayload: Record<string, unknown> = { status: targetPrev };
+        if (expectedNew === 'cancelled' && targetPrev !== 'cancelled') {
+            setPayload.cancelledAt = null;
+            setPayload.cancellationReason = null;
+        }
+        if (expectedNew === 'delivered' && targetPrev !== 'delivered') {
+            setPayload.deliveredAt = null;
+        }
+        if (needsStockReDeduct) {
+            setPayload.stockRestored = false;
+        }
+
+        const undoAt = new Date();
+        const undoNote = `[UNDO] Reverted status from ${expectedNew} back to ${targetPrev}${actor.name ? ` by ${actor.name}` : ''}`;
+
+        const updatedOrd = await Order.findOneAndUpdate(
+            { _id: orderId, status: expectedNew, isDeleted: { $ne: true } },
+            {
+                $set: setPayload,
+                $push: {
+                    statusHistory: {
+                        status: targetPrev,
+                        note: undoNote,
+                        changedBy: validUserObjectId,
+                        createdAt: undoAt,
+                    },
+                },
+            },
+            { new: true }
+        );
+
+        if (!updatedOrd) {
+            if (needsStockReDeduct && stockRes?.rollback) {
+                await stockRes.rollback();
+            }
+            return { error: 'Order status was concurrently modified. Undo aborted.' };
+        }
+
+        if (needsStockReDeduct && stockRes && stockRes.records.length > 0) {
+            const movementCreatedBy = validUserObjectId || actor.name || null;
+            for (const rec of stockRes.records) {
+                await StockMovement.create({
+                    productId: rec.productId,
+                    variantId: rec.sizeId || null,
+                    orderId: updatedOrd._id,
+                    change: -rec.qty,
+                    stockAfter: rec.stockAfter,
+                    reason: 'admin_adjustment',
+                    reference: `Undo status ${expectedNew} -> ${targetPrev} for Order #${updatedOrd.orderNumber}`,
+                    createdBy: movementCreatedBy,
+                });
+            }
+        }
+
+        if (updatedOrd.userId && Number.isFinite(lastHistCreatedMs)) {
+            const windowStart = new Date(lastHistCreatedMs - 5000);
+            const windowEnd = new Date(Date.now() + 1000);
+
+            if (expectedNew === 'delivered' || expectedNew === 'partial_delivered') {
+                await RewardTransaction.deleteMany({
+                    orderId: String(updatedOrd._id),
+                    type: 'earn',
+                    createdAt: { $gte: windowStart, $lte: windowEnd },
+                }).catch(rErr => console.error('[OMS Undo Rewards] Failed to remove earned points:', rErr));
+            }
+
+            if (expectedNew === 'cancelled' || expectedNew === 'return_received' || expectedNew === 'refunded') {
+                await RewardTransaction.deleteMany({
+                    orderId: String(updatedOrd._id),
+                    type: 'reverse',
+                    createdAt: { $gte: windowStart, $lte: windowEnd },
+                }).catch(rErr => console.error('[OMS Undo Rewards] Failed to restore reversed points:', rErr));
+            }
+        }
+
+        revalidatePath('/admin/orders');
+        revalidatePath(`/admin/orders/${orderId}`);
+        revalidatePath('/admin');
+        await notifyStorefront(['orders', 'products', 'sections']);
+
+        return { error: null, restoredStatus: targetPrev };
+    } catch (err) {
+        console.error('Error undoing order status:', err);
+        return { error: err instanceof Error ? err.message : 'Failed to undo order status' };
     }
 }
 

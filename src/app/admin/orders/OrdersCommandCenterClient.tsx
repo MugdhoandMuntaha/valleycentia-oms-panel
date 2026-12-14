@@ -22,8 +22,11 @@ import {
     scheduleOrderFollowUp, completeOrderFollowUp, cancelOrderFollowUp,
     bulkScheduleFollowUp, FollowUpSummary,
     getMultiCourierReportAction, quickBlockOrderEntityAction,
-    oneClickPathaoBookAction, updateOrderStatus
+    oneClickPathaoBookAction, updateOrderStatus,
+    undoOrderStatus, bulkUndoOrderStatus
 } from '@/lib/db/omsQueries';
+import type { StatusUndoDescriptor } from '@/lib/constants/statusUndo';
+import { StatusUndoToast } from '@/components/admin/StatusUndoToast';
 import { VALID_ORDER_TRANSITIONS } from '@/lib/constants/orderTransitions';
 import { MultiCourierReport } from '@/lib/fraud/multiCourier';
 import { useSharedOrderEvents } from '@/lib/OrderEventsContext';
@@ -304,9 +307,65 @@ export default function OrdersCommandCenterClient({
 
     // Toast flash
     const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+    const [undoItems, setUndoItems] = useState<StatusUndoDescriptor[]>([]);
+    const [undoLoading, setUndoLoading] = useState(false);
     const showToast = (type: 'ok' | 'err', text: string) => {
         setToast({ type, text });
         setTimeout(() => setToast(null), 4000);
+    };
+
+    const handleUndoStatus = async () => {
+        if (undoItems.length === 0 || undoLoading) return;
+        setUndoLoading(true);
+        try {
+            if (undoItems.length === 1) {
+                const item = undoItems[0];
+                const res = await undoOrderStatus(
+                    item.orderId,
+                    item.newStatus,
+                    item.previousStatus,
+                    item.historyEntryId
+                );
+                if (res.error) {
+                    showToast('err', res.error);
+                } else {
+                    setOrders(prev =>
+                        prev.map(o => o.id === item.orderId ? { ...o, status: item.previousStatus } : o)
+                    );
+                    showToast('ok', `Order #${item.orderNumber} restored to ${formatStatusLabel(item.previousStatus)}.`);
+                    router.refresh();
+                }
+            } else {
+                const res = await bulkUndoOrderStatus(
+                    undoItems.map(item => ({
+                        orderId: item.orderId,
+                        expectedNewStatus: item.newStatus,
+                        previousStatus: item.previousStatus,
+                        historyEntryId: item.historyEntryId,
+                    }))
+                );
+                if (res.restored.length > 0) {
+                    const prevByOrderId = new Map(undoItems.map(item => [item.orderId, item.previousStatus]));
+                    setOrders(prev =>
+                        prev.map(o => prevByOrderId.has(o.id) && res.restored.includes(o.id)
+                            ? { ...o, status: prevByOrderId.get(o.id)! }
+                            : o)
+                    );
+                    router.refresh();
+                }
+                if (res.failed.length > 0) {
+                    showToast('err', `Restored ${res.restored.length}, failed on ${res.failed.length}: ${res.failed[0].error}`);
+                } else {
+                    showToast('ok', `Restored ${res.restored.length} orders to their previous status.`);
+                }
+            }
+            setUndoItems([]);
+        } catch (err: unknown) {
+            showToast('err', err instanceof Error ? err.message : 'Failed to undo status change.');
+            setUndoItems([]);
+        } finally {
+            setUndoLoading(false);
+        }
     };
 
     const handleInlineStatusChange = async (order: AdminOrderListItem, nextStatus: string) => {
@@ -322,6 +381,9 @@ export default function OrdersCommandCenterClient({
                 showToast('err', res.error);
             } else {
                 showToast('ok', `Order #${order.order_number} updated to ${formatStatusLabel(nextStatus)}.`);
+                if (res.undo) {
+                    setUndoItems([res.undo]);
+                }
                 router.refresh();
             }
         } catch (err: unknown) {
@@ -658,6 +720,9 @@ export default function OrdersCommandCenterClient({
                 setSelectedIds([]);
             }
             if (res.successful.length > 0) {
+                if (res.undoItems && res.undoItems.length > 0) {
+                    setUndoItems(res.undoItems);
+                }
                 router.refresh();
             }
         } catch (err) {
@@ -970,6 +1035,13 @@ export default function OrdersCommandCenterClient({
                     <span>{toast.text}</span>
                 </div>
             )}
+
+            <StatusUndoToast
+                items={undoItems}
+                undoing={undoLoading}
+                onUndo={handleUndoStatus}
+                onDismiss={() => setUndoItems([])}
+            />
 
             {/* Real-time Order Alert Banner */}
             {newOrdersCount > 0 && (

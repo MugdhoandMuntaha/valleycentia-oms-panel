@@ -9,12 +9,14 @@ import {
     ExternalLink, RefreshCw, ChevronDown, ChevronUp, Copy, MessageSquare, Bell
 } from 'lucide-react';
 import {
-    getAdminOrderById, updateOrderStatus, updateOrderPaymentStatus,
+    getAdminOrderById, updateOrderStatus, undoOrderStatus, updateOrderPaymentStatus,
     updateOrderTracking, AdminOrderDetail, getCourierEventsForOrder,
     bookCourier, syncCourierStatus, AdminCourierEventItem,
     getOrderNotificationLogs, resendOrderNotification, NotificationLogDto,
     recordOrderActivity
 } from '@/lib/db/omsQueries';
+import type { StatusUndoDescriptor } from '@/lib/constants/statusUndo';
+import { StatusUndoToast } from '@/components/admin/StatusUndoToast';
 import { VALID_ORDER_TRANSITIONS } from '@/lib/constants/orderTransitions';
 
 export default function AdminOrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -48,6 +50,8 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
     const [resendingLogId, setResendingLogId] = useState<string | null>(null);
 
     const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+    const [undoItem, setUndoItem] = useState<StatusUndoDescriptor | null>(null);
+    const [undoLoading, setUndoLoading] = useState(false);
 
     const loadNotificationLogs = useCallback(async () => {
         try {
@@ -184,6 +188,9 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
             } else {
                 showFlash('ok', 'Order status updated successfully!');
                 setStatusNote('');
+                if (res.undo) {
+                    setUndoItem(res.undo);
+                }
                 await loadOrder();
                 await loadNotificationLogs();
             }
@@ -203,6 +210,9 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
             } else {
                 showFlash('ok', `Order status updated to ${target.replace(/_/g, ' ')}.`);
                 setStatusNote('');
+                if (res.undo) {
+                    setUndoItem(res.undo);
+                }
                 await loadOrder();
                 await loadNotificationLogs();
             }
@@ -210,6 +220,32 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
             showFlash('err', 'Failed to update order status');
         } finally {
             setUpdatingStatus(false);
+        }
+    };
+
+    const handleUndoStatus = async () => {
+        if (!undoItem || undoLoading) return;
+        setUndoLoading(true);
+        try {
+            const res = await undoOrderStatus(
+                undoItem.orderId,
+                undoItem.newStatus,
+                undoItem.previousStatus,
+                undoItem.historyEntryId
+            );
+            if (res.error) {
+                showFlash('err', res.error);
+            } else {
+                showFlash('ok', `Order status restored back to ${undoItem.previousStatus.replace(/_/g, ' ')}.`);
+                await loadOrder();
+                await loadNotificationLogs();
+            }
+            setUndoItem(null);
+        } catch (err: unknown) {
+            showFlash('err', err instanceof Error ? err.message : 'Failed to undo order status');
+            setUndoItem(null);
+        } finally {
+            setUndoLoading(false);
         }
     };
 
@@ -1164,6 +1200,12 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
                 </div>
 
             </div>
+            <StatusUndoToast
+                items={undoItem ? [undoItem] : []}
+                undoing={undoLoading}
+                onUndo={handleUndoStatus}
+                onDismiss={() => setUndoItem(null)}
+            />
             <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
         </div>
     );
