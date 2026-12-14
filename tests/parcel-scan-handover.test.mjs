@@ -393,4 +393,29 @@ test('Parcel QR Scanning, Courier Handover & Return Intake', async (t) => {
             percent: 50,
         });
     });
+
+    await t.test('Printable OMS invoices render Code 128 barcodes for order number and courier consignment', () => {
+        const barcodeComponent = fs.readFileSync(
+            path.join(process.cwd(), 'src/components/admin/InvoiceBarcode.tsx'),
+            'utf8'
+        );
+        const singleInvoicePage = fs.readFileSync(
+            path.join(process.cwd(), 'src/app/admin/orders/[id]/invoice/page.tsx'),
+            'utf8'
+        );
+        const batchPrintPage = fs.readFileSync(
+            path.join(process.cwd(), 'src/app/admin/orders/print/page.tsx'),
+            'utf8'
+        );
+
+        assert.match(barcodeComponent, /from 'jsbarcode'/);
+        assert.match(barcodeComponent, /format:\s*'CODE128'/);
+        assert.match(barcodeComponent, /\.replace\(\/\^#\/,\s*''\)/);
+
+        for (const pageSrc of [singleInvoicePage, batchPrintPage]) {
+            assert.match(pageSrc, /InvoiceBarcode/);
+            assert.match(pageSrc, /value=\{order\.order_number\}/);
+            assert.match(pageSrc, /value=\{order\.courier\.consignmentId\}/);
+        }
+    });
 });

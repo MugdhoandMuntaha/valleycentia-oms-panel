@@ -9,6 +9,7 @@ import {
     ShieldAlert, MapPin, CreditCard, Phone
 } from 'lucide-react';
 import { getAdminOrderById, AdminOrderDetail } from '@/lib/db/omsQueries';
+import InvoiceBarcode from '@/components/admin/InvoiceBarcode';
 
 export default function OrderInvoicePage({ params }: { params: Promise<{ id: string }> }) {
     const { id } = use(params);
@@ -225,6 +226,29 @@ export default function OrderInvoicePage({ params }: { params: Promise<{ id: str
                             </div>
                             <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '4px' }}>Date: {orderDate}</div>
                         </div>
+                    </div>
+
+                    {/* Scannable Barcode Strip */}
+                    <div style={{
+                        padding: '14px 32px',
+                        background: '#ffffff',
+                        borderBottom: '1px solid #f3f4f6',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 16
+                    }}>
+                        <InvoiceBarcode
+                            value={order.order_number}
+                            label="ValleyCentia Invoice Barcode"
+                        />
+                        {order.courier?.consignmentId && (
+                            <InvoiceBarcode
+                                value={order.courier.consignmentId}
+                                label={`${(order.courier.provider || 'Courier').toUpperCase()} Consignment Barcode`}
+                            />
+                        )}
                     </div>
 
                     {/* Meta info row: Payment and Status */}

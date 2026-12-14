@@ -4,6 +4,7 @@ import React, { useEffect, useState, use } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, Printer, Loader2, AlertCircle, MapPin, CreditCard, Phone, Tag } from 'lucide-react';
 import { getOrdersForPrint, AdminOrderDetail } from '@/lib/db/omsQueries';
+import InvoiceBarcode from '@/components/admin/InvoiceBarcode';
 
 export default function BatchPrintInvoicesPage({
     searchParams,
@@ -132,6 +133,29 @@ export default function BatchPrintInvoicesPage({
                                     </div>
                                     <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '4px' }}>Date: {orderDate}</div>
                                 </div>
+                            </div>
+
+                            {/* Scannable Barcode Strip */}
+                            <div style={{
+                                padding: '14px 32px',
+                                background: '#ffffff',
+                                borderBottom: '1px solid #f3f4f6',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                flexWrap: 'wrap',
+                                gap: 16
+                            }}>
+                                <InvoiceBarcode
+                                    value={order.order_number}
+                                    label="ValleyCentia Invoice Barcode"
+                                />
+                                {order.courier?.consignmentId && (
+                                    <InvoiceBarcode
+                                        value={order.courier.consignmentId}
+                                        label={`${(order.courier.provider || 'Courier').toUpperCase()} Consignment Barcode`}
+                                    />
+                                )}
                             </div>
 
                             {/* Meta info row: Payment and Status */}
