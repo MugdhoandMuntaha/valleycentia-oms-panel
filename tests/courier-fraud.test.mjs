@@ -59,6 +59,10 @@ test('Steadfast Status Normalizer', async (t) => {
         const partRet = normalizeSteadfastStatus('partial_return');
         assert.equal(partRet.internalCourierStatus, 'partial_return');
         assert.equal(partRet.suggestedOrderStatus, 'partial_return');
+
+        const paidRet = normalizeSteadfastStatus('paid_return');
+        assert.equal(paidRet.internalCourierStatus, 'paid_return');
+        assert.equal(paidRet.suggestedOrderStatus, 'paid_return');
     });
 
     await t.test('maps cancelled, cancelled_by_merchant to cancelled', () => {
@@ -99,6 +103,10 @@ test('Pathao Status Normalizer', async (t) => {
         const pr = normalizePathaoStatus('Partial_Return');
         assert.equal(pr.internalCourierStatus, 'partial_return');
         assert.equal(pr.suggestedOrderStatus, 'partial_return');
+
+        const paidRet = normalizePathaoStatus('Paid_Return');
+        assert.equal(paidRet.internalCourierStatus, 'paid_return');
+        assert.equal(paidRet.suggestedOrderStatus, 'paid_return');
     });
 
     await t.test('maps Return and Payment_Invoice', () => {
@@ -118,6 +126,7 @@ test('RedX & Carrybee Status Normalizers', async (t) => {
         assert.equal(normalizeRedxStatus('in-transit').suggestedOrderStatus, 'in_transit');
         assert.equal(normalizeRedxStatus('delivered').suggestedOrderStatus, 'delivered');
         assert.equal(normalizeRedxStatus('partial_return').suggestedOrderStatus, 'partial_return');
+        assert.equal(normalizeRedxStatus('paid_return').suggestedOrderStatus, 'paid_return');
         assert.equal(normalizeRedxStatus('returned').suggestedOrderStatus, 'return_received');
     });
 
@@ -125,6 +134,7 @@ test('RedX & Carrybee Status Normalizers', async (t) => {
         assert.equal(normalizeCarrybeeStatus('dispatched').suggestedOrderStatus, 'in_transit');
         assert.equal(normalizeCarrybeeStatus('out_for_delivery').suggestedOrderStatus, 'in_transit');
         assert.equal(normalizeCarrybeeStatus('partial_return').suggestedOrderStatus, 'partial_return');
+        assert.equal(normalizeCarrybeeStatus('paid_return').suggestedOrderStatus, 'paid_return');
         assert.equal(normalizeCarrybeeStatus('delivered').suggestedOrderStatus, 'delivered');
     });
 });

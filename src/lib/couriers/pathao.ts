@@ -418,6 +418,8 @@ export class PathaoAdapter implements ICourierAdapter {
         }
         const rawStatus = data.data?.order_status || data.order_status || 'unknown';
         const norm = normalizePathaoStatus(rawStatus);
+        const rawCollected = data.data?.collected_amount ?? data.data?.amount_collected ?? data.collected_amount;
+        const parsedCollected = rawCollected !== undefined && rawCollected !== null && rawCollected !== '' ? Number(rawCollected) : undefined;
 
         return {
             provider: 'pathao',
@@ -427,6 +429,7 @@ export class PathaoAdapter implements ICourierAdapter {
             normalizedStatus: norm.internalCourierStatus,
             suggestedOrderStatus: norm.suggestedOrderStatus,
             deliveryFee: Number(data.data?.delivery_fee) || undefined,
+            collectedAmount: Number.isFinite(parsedCollected) ? parsedCollected : undefined,
             lastUpdated: new Date(),
             rawResponse: data,
         };
@@ -504,6 +507,8 @@ export class PathaoAdapter implements ICourierAdapter {
                 }
                 const rawStatus = data.data?.order_status || data.data?.order_status_slug || data.order_status || 'accepted';
                 const norm = normalizePathaoStatus(rawStatus);
+                const rawCollected = data.data?.collected_amount ?? data.data?.amount_collected ?? data.collected_amount;
+                const parsedCollected = rawCollected !== undefined && rawCollected !== null && rawCollected !== '' ? Number(rawCollected) : undefined;
 
                 return {
                     provider: 'pathao',
@@ -513,6 +518,7 @@ export class PathaoAdapter implements ICourierAdapter {
                     normalizedStatus: norm.internalCourierStatus,
                     suggestedOrderStatus: norm.suggestedOrderStatus,
                     deliveryFee: Number(data.data?.delivery_fee) || 110,
+                    collectedAmount: Number.isFinite(parsedCollected) ? parsedCollected : undefined,
                     lastUpdated: data.data?.updated_at ? new Date(data.data.updated_at) : new Date(),
                     rawResponse: data,
                 };

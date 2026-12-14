@@ -63,6 +63,7 @@ const STATUS_TABS: StatusTabDef[] = [
     { key: 'delivered', label: 'Delivered', icon: CheckCircle2, color: '#22c55e' },
     { key: 'partial_delivered', label: 'Partial Delivered', icon: CheckCircle2, color: '#10b981' },
     { key: 'partial_return', label: 'Partial Return', icon: RotateCcw, color: '#e11d48' },
+    { key: 'paid_return', label: 'Paid Return', icon: RotateCcw, color: '#db2777' },
     { key: 'returning', label: 'Returning', icon: RotateCcw, color: '#f43f5e' },
     { key: 'return_received', label: 'Return Received', icon: CheckCircle2, color: '#e11d48' },
     { key: 'return_missing', label: 'Return Missing', icon: AlertCircle, color: '#be123c' },
@@ -305,6 +306,16 @@ export default function OrdersCommandCenterClient({
     const [oneClickBookingId, setOneClickBookingId] = useState<string | null>(null);
     const [recomputingFraudId, setRecomputingFraudId] = useState<string | null>(null);
     const [updatingRowId, setUpdatingRowId] = useState<string | null>(null);
+    const [paidReturnSyncing, setPaidReturnSyncing] = useState(false);
+    const [paidReturnSyncMeta, setPaidReturnSyncMeta] = useState<{
+        syncedCount: number;
+        updatedCount: number;
+        paidReturnCount: number;
+        pathaoConnected: boolean;
+        environment: string;
+        syncedAt: string;
+    } | null>(null);
+    const autoSyncedPaidReturnRef = useRef(false);
 
     // Toast flash
     const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -519,6 +530,58 @@ export default function OrdersCommandCenterClient({
             setSyncInProgress(false);
         }
     };
+
+    const handleSyncPaidReturns = useCallback(async (silent = false) => {
+        setPaidReturnSyncing(true);
+        try {
+            const resp = await fetch('/api/admin/orders/paid-returns/sync', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({}),
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                if (!silent) {
+                    showToast('err', data?.error || 'Failed to sync paid returns from Pathao');
+                }
+                return;
+            }
+            setPaidReturnSyncMeta({
+                syncedCount: Number(data.syncedCount) || 0,
+                updatedCount: Number(data.updatedCount) || 0,
+                paidReturnCount: Number(data.paidReturnCount) || 0,
+                pathaoConnected: Boolean(data.pathaoConnected),
+                environment: String(data.environment || 'live'),
+                syncedAt: String(data.syncedAt || new Date().toISOString()),
+            });
+            if (!silent) {
+                showToast(
+                    'ok',
+                    `Pathao Live Sync: checked ${data.syncedCount || 0} order(s), updated ${data.updatedCount || 0}, ${data.paidReturnCount || 0} Paid Return(s).`
+                );
+            }
+            if ((Number(data.updatedCount) || 0) > 0 || !silent) {
+                router.refresh();
+            }
+        } catch (err: unknown) {
+            if (!silent) {
+                showToast('err', err instanceof Error ? err.message : 'Pathao paid return sync failed');
+            }
+        } finally {
+            setPaidReturnSyncing(false);
+        }
+    }, [router]);
+
+    useEffect(() => {
+        if (activeStatus === 'paid_return') {
+            if (!autoSyncedPaidReturnRef.current) {
+                autoSyncedPaidReturnRef.current = true;
+                void handleSyncPaidReturns(true);
+            }
+        } else {
+            autoSyncedPaidReturnRef.current = false;
+        }
+    }, [activeStatus, handleSyncPaidReturns]);
 
     const handleRecomputeFraud = async (orderId: string) => {
         setRecomputingFraudId(orderId);
@@ -987,6 +1050,8 @@ export default function OrdersCommandCenterClient({
             case 'partial_return':
             case 'return_received':
                 return { bg: 'var(--color-danger-bg)', color: 'var(--color-danger-text)', border: 'rgba(225, 29, 72, 0.3)' };
+            case 'paid_return':
+                return { bg: 'rgba(219, 39, 119, 0.14)', color: '#db2777', border: 'rgba(219, 39, 119, 0.35)' };
             case 'pending':
             default:
                 return { bg: 'var(--color-warning-bg)', color: 'var(--color-warning-text)', border: 'rgba(245, 158, 11, 0.3)' };
@@ -1413,6 +1478,87 @@ export default function OrdersCommandCenterClient({
                 </button>
             </div>
 
+            {/* 2b. Paid Return Live Pathao Banner */}
+            {activeStatus === 'paid_return' && (
+                <div style={{
+                    display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
+                    gap: 14, marginBottom: 16, padding: '14px 18px',
+                    background: 'var(--color-bg-secondary)',
+                    borderRadius: 'var(--radius-lg)',
+                    border: '1px solid rgba(219, 39, 119, 0.35)',
+                    boxShadow: '0 2px 10px rgba(219, 39, 119, 0.08)',
+                }}>
+                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flex: '1 1 320px' }}>
+                        <div style={{
+                            width: 36, height: 36, borderRadius: 'var(--radius-md)',
+                            background: 'rgba(219, 39, 119, 0.14)', color: '#db2777',
+                            display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+                        }}>
+                            <RotateCcw size={18} />
+                        </div>
+                        <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                <span style={{ fontSize: 14, fontWeight: 800, color: 'var(--color-text-primary)' }}>
+                                    Paid Return Orders — Live Pathao API
+                                </span>
+                                <span style={{
+                                    fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 'var(--radius-full)',
+                                    background: 'rgba(219, 39, 119, 0.14)', color: '#db2777', border: '1px solid rgba(219, 39, 119, 0.3)',
+                                }}>
+                                    {paidReturnSyncMeta ? paidReturnSyncMeta.environment.toUpperCase() : 'PATHAO SYNC'}
+                                </span>
+                            </div>
+                            <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--color-text-secondary)', lineHeight: 1.4 }}>
+                                Orders returned by customers after paying the return charge, fetched live from Pathao Courier.
+                                {paidReturnSyncMeta?.syncedAt && (
+                                    <span style={{ color: 'var(--color-text-muted)', marginLeft: 6 }}>
+                                        Last synced: {new Date(paidReturnSyncMeta.syncedAt).toLocaleTimeString()}
+                                    </span>
+                                )}
+                            </p>
+                        </div>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                        <div style={{
+                            padding: '6px 12px', borderRadius: 'var(--radius-md)',
+                            background: 'var(--color-bg-tertiary)', border: '1px solid var(--color-border)',
+                            fontSize: 12, color: 'var(--color-text-secondary)',
+                        }}>
+                            Paid Returns: <strong style={{ color: '#db2777' }}>{counts.paid_return ?? total}</strong>
+                        </div>
+                        <div style={{
+                            padding: '6px 12px', borderRadius: 'var(--radius-md)',
+                            background: 'var(--color-bg-tertiary)', border: '1px solid var(--color-border)',
+                            fontSize: 12, color: 'var(--color-text-secondary)',
+                        }}>
+                            Return Charges Collected:{' '}
+                            <strong style={{ color: '#22c55e' }}>
+                                ৳{orders.reduce((sum, o) => sum + (Number(o.courier?.collectedAmount) || 0), 0).toLocaleString()}
+                            </strong>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => handleSyncPaidReturns(false)}
+                            disabled={paidReturnSyncing}
+                            style={{
+                                display: 'inline-flex', alignItems: 'center', gap: 7,
+                                padding: '8px 14px', borderRadius: 'var(--radius-md)',
+                                background: '#db2777', color: '#ffffff',
+                                border: 'none', fontSize: 12, fontWeight: 700,
+                                cursor: paidReturnSyncing ? 'wait' : 'pointer',
+                                opacity: paidReturnSyncing ? 0.75 : 1,
+                            }}
+                        >
+                            {paidReturnSyncing
+                                ? <Loader2 size={14} style={{ animation: 'spin 1s linear infinite' }} />
+                                : <RefreshCw size={14} />}
+                            {paidReturnSyncing ? 'Syncing Pathao...' : 'Sync Live from Pathao'}
+                        </button>
+                    </div>
+                </div>
+            )}
+
             {/* 3. Filter Bar */}
             <div style={{
                 display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 16,
@@ -1546,6 +1692,7 @@ export default function OrdersCommandCenterClient({
                                 <option value="cancelled">Cancelled</option>
                                 <option value="courier_hold">Courier Hold</option>
                                 <option value="partial_return">Partial Return</option>
+                                <option value="paid_return">Paid Return</option>
                                 <option value="returning">Returning</option>
                                 <option value="return_received">Return Received</option>
                             </select>
@@ -2292,6 +2439,13 @@ export default function OrdersCommandCenterClient({
                                                     {order.courier?.needsReview && (
                                                         <div style={{ color: '#ef4444', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 2, justifyContent: 'flex-end' }}>
                                                             <AlertTriangle size={10} /> Needs Review
+                                                        </div>
+                                                    )}
+                                                    {(order.status === 'paid_return' || order.courier?.status === 'paid_return') &&
+                                                        typeof order.courier?.collectedAmount === 'number' &&
+                                                        order.courier.collectedAmount > 0 && (
+                                                        <div style={{ color: '#22c55e', fontWeight: 700 }}>
+                                                            Return Paid: ৳{order.courier.collectedAmount.toLocaleString()}
                                                         </div>
                                                     )}
                                                     <div>{order.shipping_cost > 0 ? `Ship: ৳${order.shipping_cost}` : 'Free Ship'}</div>
@@ -3176,6 +3330,7 @@ export default function OrdersCommandCenterClient({
                                     <option value="courier_hold">Courier Hold</option>
                                     <option value="partial_delivered">Partial Delivered</option>
                                     <option value="partial_return">Partial Return</option>
+                                    <option value="paid_return">Paid Return</option>
                                     <option value="returning">Returning</option>
                                     <option value="return_received">Return Received</option>
                                     <option value="cancelled">Cancelled</option>

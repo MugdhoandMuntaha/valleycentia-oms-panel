@@ -164,6 +164,7 @@ export async function POST(
         'delivered',
         'partial_delivered',
         'partial_return',
+        'paid_return',
         'courier_hold',
         'returning',
     ]);

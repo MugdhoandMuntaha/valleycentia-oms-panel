@@ -197,6 +197,15 @@ export default function CourierShipmentsClient({ initialData, initialParams }: C
     // Status pill style helper matching OMS palette
     const getCourierStatusBadge = (status: string | null) => {
         const s = (status || '').toLowerCase();
+        if (s.includes('paid') && s.includes('return')) {
+            return {
+                label: 'Paid Return',
+                color: '#db2777',
+                bg: 'rgba(219, 39, 119, 0.12)',
+                border: 'rgba(219, 39, 119, 0.25)',
+                icon: AlertTriangle,
+            };
+        }
         if (s.includes('partial') && s.includes('return')) {
             return {
                 label: 'Partial Return',

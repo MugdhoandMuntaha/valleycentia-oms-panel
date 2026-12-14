@@ -147,6 +147,7 @@ export interface AdminOrderListItem {
         lastSyncedAt: string | null;
         codAmount: number | null;
         courierCharge: number | null;
+        collectedAmount: number | null;
     } | null;
     scheduled_for: string | null;
     follow_up?: {
@@ -373,6 +374,7 @@ function mapRawOrderToListItem(o: RawOrderDoc): AdminOrderListItem {
                 lastSyncedAt: o.courier.lastSyncedAt ? new Date(o.courier.lastSyncedAt).toISOString() : null,
                 codAmount: o.courier.codAmount || null,
                 courierCharge: o.courier.courierCharge || null,
+                collectedAmount: typeof o.courier.collectedAmount === 'number' ? o.courier.collectedAmount : null,
             }
             : null,
         scheduled_for: o.scheduledFor ? new Date(o.scheduledFor).toISOString() : null,
@@ -448,7 +450,17 @@ export async function getOrdersList(rawParams: GetOrdersListParams = {}): Promis
     const andGroups: Record<string, unknown>[] = [];
 
     if (params.status && params.status !== 'all') {
-        query.status = params.status;
+        if (params.status === 'paid_return') {
+            andGroups.push({
+                $or: [
+                    { status: 'paid_return' },
+                    { 'courier.status': 'paid_return' },
+                    { 'courier.rawStatus': { $regex: /paid[\s_-]*return/i } },
+                ],
+            });
+        } else {
+            query.status = params.status;
+        }
     }
 
     if (params.search && params.search.trim()) {
@@ -839,6 +851,7 @@ export async function getOrderStatusCounts(
         delivered: 0,
         partial_delivered: 0,
         partial_return: 0,
+        paid_return: 0,
         returning: 0,
         return_received: 0,
         return_missing: 0,
@@ -867,6 +880,26 @@ export async function getOrderStatusCounts(
         });
     } catch {
         counts.unassigned = 0;
+    }
+
+    try {
+        const paidReturnBase: Record<string, unknown> = { ...query };
+        delete paidReturnBase.status;
+        const paidReturnMatch = {
+            $or: [
+                { status: 'paid_return' },
+                { 'courier.status': 'paid_return' },
+                { 'courier.rawStatus': { $regex: /paid[\s_-]*return/i } },
+            ],
+        };
+        if (Array.isArray(paidReturnBase.$and)) {
+            paidReturnBase.$and = [...paidReturnBase.$and, paidReturnMatch];
+        } else {
+            paidReturnBase.$and = [paidReturnMatch];
+        }
+        counts.paid_return = await Order.countDocuments(paidReturnBase);
+    } catch {
+        // Retain status-only aggregate count on fallback
     }
 
     return counts;
@@ -1565,7 +1598,7 @@ export async function getAdminOrderStats(): Promise<AdminOrderStats> {
         const allOrders = await Order.find({ isDeleted: { $ne: true } }).lean();
         const rawOrders = allOrders as unknown as RawOrderDoc[];
 
-        const nonRevenueStatuses = new Set(['cancelled', 'failed', 'incomplete', 'refunded', 'returned', 'return_received', 'return_missing', 'returning', 'partial_return']);
+        const nonRevenueStatuses = new Set(['cancelled', 'failed', 'incomplete', 'refunded', 'returned', 'return_received', 'return_missing', 'returning', 'partial_return', 'paid_return']);
         const totalRevenue = rawOrders
             .filter(o =>
                 !nonRevenueStatuses.has((o.status || '').toLowerCase()) &&
@@ -1785,6 +1818,7 @@ export async function getAdminSalesAnalytics(): Promise<SalesAnalyticsReport> {
             'return_missing',
             'returning',
             'partial_return',
+            'paid_return',
             'failed',
         ]);
         const toIsoDateKey = (dt: Date) =>
@@ -1846,7 +1880,7 @@ export async function getAdminSalesAnalytics(): Promise<SalesAnalyticsReport> {
             } else if (status === 'cancelled') {
                 statusMap['cancelled'].revenue += revenue;
                 statusMap['cancelled'].count += 1;
-            } else if (status === 'partial_return' || status === 'returning' || status === 'returned' || status === 'return_received' || status === 'return_missing' || status === 'refunded') {
+            } else if (status === 'partial_return' || status === 'paid_return' || status === 'returning' || status === 'returned' || status === 'return_received' || status === 'return_missing' || status === 'refunded') {
                 statusMap['returned'].revenue += revenue;
                 statusMap['returned'].count += 1;
             } else if (status === 'pending') {
@@ -4022,7 +4056,7 @@ export async function getCourierShipments(rawParams: GetCourierShipmentsParams =
             $or: [
                 { 'courier.consignmentId': { $ne: null, $exists: true } },
                 { 'courier.provider': { $ne: null, $exists: true } },
-                { status: { $in: ['confirmed', 'processing', 'shipped', 'delivered', 'partial_delivered', 'partial_return', 'returning', 'return_received'] } },
+                { status: { $in: ['confirmed', 'processing', 'shipped', 'delivered', 'partial_delivered', 'partial_return', 'paid_return', 'returning', 'return_received'] } },
             ],
         },
     ];
@@ -4060,8 +4094,8 @@ export async function getCourierShipments(rawParams: GetCourierShipmentsParams =
             case 'returning':
                 andGroups.push({
                     $or: [
-                        { 'courier.status': { $in: ['returning', 'return_received', 'partial_return', 'cancelled'] } },
-                        { status: { $in: ['returning', 'return_received', 'partial_return'] } },
+                        { 'courier.status': { $in: ['returning', 'return_received', 'partial_return', 'paid_return', 'cancelled'] } },
+                        { status: { $in: ['returning', 'return_received', 'partial_return', 'paid_return'] } },
                     ],
                 });
                 break;
@@ -4142,8 +4176,8 @@ export async function getCourierShipments(rawParams: GetCourierShipmentsParams =
         Order.countDocuments({
             isDeleted: { $ne: true },
             $or: [
-                { 'courier.status': { $in: ['returning', 'return_received', 'partial_return', 'cancelled'] } },
-                { status: { $in: ['returning', 'return_received', 'partial_return'] } },
+                { 'courier.status': { $in: ['returning', 'return_received', 'partial_return', 'paid_return', 'cancelled'] } },
+                { status: { $in: ['returning', 'return_received', 'partial_return', 'paid_return'] } },
             ],
         }),
         Order.countDocuments({ isDeleted: { $ne: true }, 'courier.needsReview': true }),

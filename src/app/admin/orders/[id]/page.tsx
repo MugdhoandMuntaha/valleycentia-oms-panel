@@ -330,6 +330,8 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
                 return { bg: 'rgba(245, 158, 11, 0.12)', color: '#f59e0b', label: 'Pending', icon: Clock };
             case 'partial_return':
                 return { bg: 'rgba(225, 29, 72, 0.12)', color: '#e11d48', label: 'Partial Return', icon: AlertCircle };
+            case 'paid_return':
+                return { bg: 'rgba(219, 39, 119, 0.14)', color: '#db2777', label: 'Paid Return', icon: AlertCircle };
             case 'returning':
             case 'return_received':
             case 'return_missing':
@@ -621,6 +623,30 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
                             </div>
                             <p style={{ fontSize: 13, color: 'var(--color-text-primary)', margin: 0, lineHeight: 1.5 }}>
                                 Customer did not receive the order and did not pay the return charge (৳0 collected; return fee absorbed by ValleyCentia).
+                            </p>
+                        </div>
+                    )}
+
+                    {/* Paid Return Explanation Panel */}
+                    {order.status === 'paid_return' && (
+                        <div style={{
+                            ...panelStyle,
+                            border: '1px solid rgba(219, 39, 119, 0.4)',
+                            background: 'rgba(219, 39, 119, 0.08)',
+                        }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+                                <h3 style={{ ...panelTitleStyle, margin: 0, display: 'flex', alignItems: 'center', gap: 6, color: '#db2777' }}>
+                                    <AlertCircle size={15} /> Paid Return
+                                </h3>
+                                {order.courier?.provider && (
+                                    <span style={{ fontSize: 11, fontWeight: 700, color: '#db2777' }}>
+                                        {order.courier.provider.toUpperCase()} LIVE SYNC
+                                    </span>
+                                )}
+                            </div>
+                            <p style={{ fontSize: 13, color: 'var(--color-text-primary)', margin: 0, lineHeight: 1.5 }}>
+                                Customer returned this parcel and paid the return charge synced via Pathao Courier API
+                                {order.courier?.rawStatus ? ` (Pathao status: ${order.courier.rawStatus})` : ''}.
                             </p>
                         </div>
                     )}
@@ -919,6 +945,7 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
                                                 { target: 'in_transit', label: 'Mark In Transit', color: '#818cf8', bg: 'rgba(129, 140, 248, 0.14)', border: 'rgba(129, 140, 248, 0.4)' },
                                                 { target: 'delivered', label: 'Mark Delivered', color: '#22c55e', bg: 'rgba(34, 197, 94, 0.14)', border: 'rgba(34, 197, 94, 0.4)' },
                                                 { target: 'partial_return', label: 'Mark Partial Return', color: '#e11d48', bg: 'rgba(225, 29, 72, 0.14)', border: 'rgba(225, 29, 72, 0.4)' },
+                                                { target: 'paid_return', label: 'Mark Paid Return', color: '#db2777', bg: 'rgba(219, 39, 119, 0.14)', border: 'rgba(219, 39, 119, 0.4)' },
                                                 { target: 'on_hold', label: 'Put On Hold', color: '#f97316', bg: 'rgba(249, 115, 22, 0.14)', border: 'rgba(249, 115, 22, 0.4)' },
                                                 { target: 'cancelled', label: 'Cancel Order', color: '#ef4444', bg: 'rgba(239, 68, 68, 0.14)', border: 'rgba(239, 68, 68, 0.4)' },
                                             ];

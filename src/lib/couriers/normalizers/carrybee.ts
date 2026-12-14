@@ -9,6 +9,9 @@ export function normalizeCarrybeeStatus(raw: string): NormalizedCourierStatus {
     if (s.includes('delivered') && !s.includes('partial') && !s.includes('return')) {
         return { rawStatus: raw, internalCourierStatus: 'delivered', suggestedOrderStatus: 'delivered' };
     }
+    if (s.includes('paid') && s.includes('return')) {
+        return { rawStatus: raw, internalCourierStatus: 'paid_return', suggestedOrderStatus: 'paid_return' };
+    }
     if (s.includes('partial') && s.includes('return')) {
         return { rawStatus: raw, internalCourierStatus: 'partial_return', suggestedOrderStatus: 'partial_return' };
     }

@@ -181,6 +181,7 @@ const OrderSchema = new Schema<IOrder>(
                 'courier_hold',
                 'partial_delivered',
                 'partial_return',
+                'paid_return',
                 'returning',
                 'return_received',
                 'return_missing',

@@ -127,3 +127,29 @@ test('Courier Shipments page mounts PathaoOrdersInsightCard without removing exi
     assert.match(clientSrc, /METRICS CARDS/);
     assert.match(clientSrc, /handleBulkSync/);
 });
+
+test('Paid Return tab, live Pathao sync endpoint, and collectedAmount parser are wired', () => {
+    const syncRouteSrc = fs.readFileSync(
+        path.join(OMS_ROOT, 'src/app/api/admin/orders/paid-returns/sync/route.ts'),
+        'utf8'
+    );
+    const ordersClientSrc = fs.readFileSync(
+        path.join(OMS_ROOT, 'src/app/admin/orders/OrdersCommandCenterClient.tsx'),
+        'utf8'
+    );
+    const pathaoAdapterSrc = fs.readFileSync(
+        path.join(OMS_ROOT, 'src/lib/couriers/pathao.ts'),
+        'utf8'
+    );
+
+    assert.match(syncRouteSrc, /getAuthorizedAdminOrNull/);
+    assert.match(syncRouteSrc, /syncCourierStatusInternal/);
+    assert.match(syncRouteSrc, /paid_return/);
+
+    assert.match(ordersClientSrc, /key:\s*'paid_return'/);
+    assert.match(ordersClientSrc, /\/api\/admin\/orders\/paid-returns\/sync/);
+    assert.match(ordersClientSrc, /Sync Live from Pathao/);
+
+    assert.match(pathaoAdapterSrc, /collected_amount/);
+    assert.match(pathaoAdapterSrc, /collectedAmount:/);
+});
