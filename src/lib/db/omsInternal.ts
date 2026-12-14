@@ -767,9 +767,48 @@ export async function syncCourierStatusInternal(orderIds: string[]): Promise<Int
             let needsReview = false;
             const targetStatus = statusRes.suggestedOrderStatus;
 
-            if (targetStatus && targetStatus !== order.status) {
+            // Keep newly booked courier orders in 'processing' while courier status is still pending pickup.
+            const isStillPendingPickup =
+                order.status === 'processing' &&
+                statusRes.normalizedStatus === 'pending' &&
+                targetStatus === 'shipped';
+
+            const autoBridgeTargets = new Set([
+                'in_transit',
+                'delivered',
+                'partial_delivered',
+                'courier_hold',
+                'returning',
+            ]);
+
+            if (targetStatus && targetStatus !== order.status && !isStillPendingPickup) {
                 const allowedTransitions = VALID_ORDER_TRANSITIONS[order.status] || [];
-                if (allowedTransitions.includes(targetStatus)) {
+                if (order.status === 'processing' && autoBridgeTargets.has(targetStatus)) {
+                    await order.save();
+                    const shipRes = await updateOrderStatusInternal(
+                        String(order._id),
+                        'shipped',
+                        `Courier pickup confirmed (${order.courier.provider}): ${statusRes.status}`,
+                        { userId: null, name: 'system:courier', isSystem: true },
+                        { skipNotification: true, skipHandledIncrement: true, skipStorefrontSync: true }
+                    );
+                    if (!shipRes.error) {
+                        const transRes = await updateOrderStatusInternal(
+                            String(order._id),
+                            targetStatus,
+                            `Courier sync (${order.courier.provider}): status updated to ${statusRes.status}`,
+                            { userId: null, name: 'system:courier', isSystem: true }
+                        );
+                        if (!transRes.error) {
+                            statusChanged = true;
+                            updatedCount++;
+                        }
+                    } else {
+                        needsReview = true;
+                        order.courier.needsReview = true;
+                        await order.save();
+                    }
+                } else if (allowedTransitions.includes(targetStatus)) {
                     await order.save();
                     const transRes = await updateOrderStatusInternal(
                         String(order._id),

@@ -7,7 +7,7 @@ import {
     X, Printer, Loader2, ArrowLeft, RefreshCw, Volume2, VolumeX, ShieldAlert
 } from 'lucide-react';
 import {
-    scanParcelLookup, handoverParcelScan, returnIntakeScan,
+    scanParcelLookup, handoverParcelScan, linkAndHandoverParcelScan, returnIntakeScan,
     flagMissingReturns, AdminOrderListItem, ExpectedReturnItem
 } from '@/lib/db/omsQueries';
 
@@ -24,13 +24,15 @@ interface ScannedHandoverItem {
 
 export default function ParcelScanClient({ initialExpectedReturns }: ParcelScanClientProps) {
     const [mode, setMode] = useState<'handover' | 'return'>('handover');
-    const [courierProvider, setCourierProvider] = useState<string>('steadfast');
+    const [courierProvider, setCourierProvider] = useState<string>('pathao');
 
     // Scan input state
     const [scanInput, setScanInput] = useState('');
     const [loading, setLoading] = useState(false);
     const [soundEnabled, setSoundEnabled] = useState(true);
     const [lastScanMessage, setLastScanMessage] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
+    const [unmatchedConsignmentCode, setUnmatchedConsignmentCode] = useState<string | null>(null);
+    const [linkOrderNumberInput, setLinkOrderNumberInput] = useState('');
 
     // Handover batch
     const [handoverBatch, setHandoverBatch] = useState<ScannedHandoverItem[]>([]);
@@ -118,12 +120,17 @@ export default function ParcelScanClient({ initialExpectedReturns }: ParcelScanC
 
         setLoading(true);
         setLastScanMessage(null);
+        setUnmatchedConsignmentCode(null);
 
         try {
             // 1. Lookup order by scanned barcode/QR
             const lookup = await scanParcelLookup(raw);
             if (!lookup.found || !lookup.order) {
                 playChime('error');
+                if (mode === 'handover') {
+                    setUnmatchedConsignmentCode(lookup.extractedCode || raw);
+                    setLinkOrderNumberInput('');
+                }
                 setLastScanMessage({
                     type: 'error',
                     text: lookup.error || `Barcode / QR "${raw}" not recognized.`
@@ -143,6 +150,8 @@ export default function ParcelScanClient({ initialExpectedReturns }: ParcelScanC
                     courierProvider,
                 });
 
+                const effectiveCourier = (handoverRes.order || foundOrder).courier?.provider || courierProvider;
+
                 if (!handoverRes.success) {
                     playChime('error');
                     setLastScanMessage({
@@ -160,7 +169,7 @@ export default function ParcelScanClient({ initialExpectedReturns }: ParcelScanC
                         setHandoverBatch(prev => [{
                             order: handoverRes.order || foundOrder,
                             scannedAt: new Date().toLocaleTimeString(),
-                            courier: courierProvider,
+                            courier: effectiveCourier,
                             alreadyShipped: true
                         }, ...prev]);
                     }
@@ -168,12 +177,12 @@ export default function ParcelScanClient({ initialExpectedReturns }: ParcelScanC
                     playChime('success');
                     setLastScanMessage({
                         type: 'success',
-                        text: `✓ Handed over order #${foundOrder.order_number} to ${courierProvider.toUpperCase()}`
+                        text: `✓ Handed over order #${foundOrder.order_number} to ${effectiveCourier.toUpperCase()}`
                     });
                     setHandoverBatch(prev => [{
                         order: handoverRes.order || foundOrder,
                         scannedAt: new Date().toLocaleTimeString(),
-                        courier: courierProvider,
+                        courier: effectiveCourier,
                     }, ...prev.filter(i => i.order.id !== foundOrder.id)]);
                 }
             } else {
@@ -463,6 +472,125 @@ export default function ParcelScanClient({ initialExpectedReturns }: ParcelScanC
                         {lastScanMessage.type === 'success' ? <CheckCircle2 size={16} /> : lastScanMessage.type === 'warning' ? <AlertTriangle size={16} /> : <X size={16} />}
                         <span>{lastScanMessage.text}</span>
                     </div>
+                )}
+
+                {/* Link Unmatched POS / Courier Consignment Code */}
+                {mode === 'handover' && unmatchedConsignmentCode && (
+                    <form
+                        onSubmit={async (e) => {
+                            e.preventDefault();
+                            if (!linkOrderNumberInput.trim() || loading) return;
+                            setLoading(true);
+                            try {
+                                const res = await linkAndHandoverParcelScan({
+                                    consignmentCode: unmatchedConsignmentCode,
+                                    orderNumberOrId: linkOrderNumberInput.trim(),
+                                    courierProvider,
+                                });
+                                if (!res.success || !res.order) {
+                                    playChime('error');
+                                    setLastScanMessage({
+                                        type: 'error',
+                                        text: res.error || 'Failed to link consignment code.',
+                                    });
+                                } else {
+                                    const updatedOrder = res.order;
+                                    const effectiveCourier = updatedOrder.courier?.provider || courierProvider;
+                                    playChime(res.alreadyShipped ? 'warning' : 'success');
+                                    setLastScanMessage({
+                                        type: res.alreadyShipped ? 'warning' : 'success',
+                                        text: res.alreadyShipped
+                                            ? `⚠️ Linked ${unmatchedConsignmentCode} to Order #${updatedOrder.order_number} (already shipped).`
+                                            : `✓ Linked POS/Consignment ${unmatchedConsignmentCode} & marked Order #${updatedOrder.order_number} as Shipped (${effectiveCourier.toUpperCase()}).`,
+                                    });
+                                    setHandoverBatch(prev => [{
+                                        order: updatedOrder,
+                                        scannedAt: new Date().toLocaleTimeString(),
+                                        courier: effectiveCourier,
+                                        alreadyShipped: res.alreadyShipped,
+                                    }, ...prev.filter(i => i.order.id !== updatedOrder.id)]);
+                                    setUnmatchedConsignmentCode(null);
+                                    setLinkOrderNumberInput('');
+                                    inputRef.current?.focus();
+                                }
+                            } catch (err: unknown) {
+                                playChime('error');
+                                setLastScanMessage({
+                                    type: 'error',
+                                    text: err instanceof Error ? err.message : 'Unexpected link error',
+                                });
+                            } finally {
+                                setLoading(false);
+                            }
+                        }}
+                        style={{
+                            marginTop: 12,
+                            padding: '12px 16px',
+                            borderRadius: 'var(--radius-md)',
+                            background: 'rgba(201, 169, 110, 0.08)',
+                            border: '1px solid rgba(201, 169, 110, 0.35)',
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            alignItems: 'center',
+                            gap: 10,
+                        }}
+                    >
+                        <div style={{ flex: '1 1 220px', fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                            <strong style={{ color: 'var(--color-text-primary)', display: 'block', marginBottom: 2 }}>
+                                Unmapped POS / Consignment Barcode: <code>{unmatchedConsignmentCode}</code>
+                            </strong>
+                            Enter the ValleyCentia Invoice / Order # (e.g. VC-2911-713859) to link it and mark Shipped.
+                        </div>
+                        <input
+                            type="text"
+                            value={linkOrderNumberInput}
+                            onChange={(e) => setLinkOrderNumberInput(e.target.value)}
+                            placeholder="Order # (e.g. VC-2911-713859)"
+                            style={{
+                                flex: '0 1 220px',
+                                padding: '8px 12px',
+                                borderRadius: 'var(--radius-md)',
+                                background: 'var(--color-bg-tertiary)',
+                                border: '1px solid var(--color-border)',
+                                color: 'var(--color-text-primary)',
+                                fontSize: 13,
+                                fontWeight: 600,
+                            }}
+                        />
+                        <button
+                            type="submit"
+                            disabled={loading || !linkOrderNumberInput.trim()}
+                            style={{
+                                padding: '8px 14px',
+                                borderRadius: 'var(--radius-md)',
+                                background: 'var(--color-accent)',
+                                border: 'none',
+                                color: '#0a0a0b',
+                                fontSize: 12,
+                                fontWeight: 800,
+                                cursor: 'pointer',
+                                opacity: loading || !linkOrderNumberInput.trim() ? 0.5 : 1,
+                            }}
+                        >
+                            Link &amp; Mark Shipped
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setUnmatchedConsignmentCode(null)}
+                            style={{
+                                padding: '8px 10px',
+                                borderRadius: 'var(--radius-md)',
+                                background: 'transparent',
+                                border: '1px solid var(--color-border)',
+                                color: 'var(--color-text-muted)',
+                                fontSize: 12,
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                            }}
+                        >
+                            Dismiss
+                        </button>
+                    </form>
                 )}
             </div>
 

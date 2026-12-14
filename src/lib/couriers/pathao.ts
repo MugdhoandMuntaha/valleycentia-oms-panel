@@ -91,7 +91,28 @@ export class PathaoAdapter implements ICourierAdapter {
             return [{ id: 75465, name: 'VALLEY CENTIA', city_id: 39, zone_id: 141 }];
         }
         try {
+            const isCommerceApi = config.baseUrl.includes('commerce-api.pathao.com') || Boolean(config.accessToken);
             const token = await this.getAccessToken(config);
+            if (!isCommerceApi) {
+                const res = await fetch(`${config.baseUrl}/aladdin/api/v1/stores`, {
+                    headers: {
+                        'Authorization': `Bearer ${token}`,
+                        'Accept': 'application/json',
+                    },
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    const stores = data.data?.data || data.data;
+                    if (Array.isArray(stores)) {
+                        return stores.map((w: any) => ({
+                            id: Number(w.store_id ?? w.id),
+                            name: String(w.store_name ?? w.name ?? 'Store'),
+                            city_id: Number(w.city_id ?? 39),
+                            zone_id: Number(w.zone_id ?? 141),
+                        }));
+                    }
+                }
+            }
             const res = await fetch(`${config.baseUrl}/api/v2/warehouses`, {
                 headers: {
                     'Authorization': `Bearer ${token}`,
@@ -370,6 +391,47 @@ export class PathaoAdapter implements ICourierAdapter {
         }
     }
 
+    private async fetchAladdinOrderStatus(
+        consignmentId: string,
+        config: ReturnType<typeof getPathaoConfig>,
+        activeEnv: 'live' | 'sandbox' | 'mock',
+        signal: AbortSignal
+    ): Promise<CourierStatusResult> {
+        const token = await this.getAccessToken(config);
+        const res = await fetch(`${config.baseUrl}/aladdin/api/v1/orders/${encodeURIComponent(consignmentId)}/info`, {
+            headers: {
+                'Authorization': `Bearer ${token}`,
+                'Accept': 'application/json',
+            },
+            signal,
+        });
+
+        const rawText = await res.text();
+        let data: Record<string, any> = {};
+        try {
+            data = rawText ? JSON.parse(rawText) : {};
+        } catch {
+            data = {};
+        }
+        if (!res.ok) {
+            throw new Error(data.message || data.error || `Pathao Aladdin HTTP ${res.status}`);
+        }
+        const rawStatus = data.data?.order_status || data.order_status || 'unknown';
+        const norm = normalizePathaoStatus(rawStatus);
+
+        return {
+            provider: 'pathao',
+            environment: activeEnv,
+            consignmentId,
+            status: rawStatus,
+            normalizedStatus: norm.internalCourierStatus,
+            suggestedOrderStatus: norm.suggestedOrderStatus,
+            deliveryFee: Number(data.data?.delivery_fee) || undefined,
+            lastUpdated: new Date(),
+            rawResponse: data,
+        };
+    }
+
     async getStatus(consignmentId: string): Promise<CourierStatusResult> {
         const config = getPathaoConfig();
         const activeEnv: 'live' | 'sandbox' | 'mock' = config.isMock ? 'mock' : (config.env === 'production' ? 'live' : 'sandbox');
@@ -388,7 +450,6 @@ export class PathaoAdapter implements ICourierAdapter {
             };
         }
 
-        const token = await this.getAccessToken(config);
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 10000);
 
@@ -396,6 +457,7 @@ export class PathaoAdapter implements ICourierAdapter {
             const isCommerceApi = config.baseUrl.includes('commerce-api.pathao.com') || Boolean(config.accessToken);
 
             if (isCommerceApi) {
+                const token = await this.getAccessToken(config);
                 const res = await fetch(`${config.baseUrl}/api/v2/orders/${encodeURIComponent(consignmentId)}`, {
                     headers: {
                         'Authorization': `Bearer ${token}`,
@@ -411,6 +473,32 @@ export class PathaoAdapter implements ICourierAdapter {
                 } catch {
                     data = {};
                 }
+
+                if (res.status === 500) {
+                    const hasAladdinOAuth = Boolean(
+                        config.clientId && config.clientSecret && config.username && config.password
+                    );
+                    if (hasAladdinOAuth) {
+                        const aladdinConfig = {
+                            ...config,
+                            accessToken: '',
+                            baseUrl:
+                                config.env === 'production'
+                                    ? 'https://api-hermes.pathao.com'
+                                    : 'https://courier-api-sandbox.pathao.com',
+                        };
+                        return await this.fetchAladdinOrderStatus(
+                            consignmentId,
+                            aladdinConfig,
+                            activeEnv,
+                            controller.signal
+                        );
+                    }
+                    throw new Error(
+                        `Pathao Commerce returned HTTP 500 for consignment "${consignmentId}". Add PATHAO_USERNAME and PATHAO_PASSWORD alongside Client ID/Secret to poll Pathao Aladdin status, or update dispatch via Webhook / Parcel Scan & QR.`
+                    );
+                }
+
                 if (!res.ok) {
                     throw new Error(data.message || data.error || `Pathao Commerce HTTP ${res.status}`);
                 }
@@ -430,38 +518,7 @@ export class PathaoAdapter implements ICourierAdapter {
                 };
             }
 
-            const res = await fetch(`${config.baseUrl}/aladdin/api/v1/orders/${encodeURIComponent(consignmentId)}/info`, {
-                headers: {
-                    'Authorization': `Bearer ${token}`,
-                    'Accept': 'application/json',
-                },
-                signal: controller.signal,
-            });
-
-            const rawText = await res.text();
-            let data: Record<string, any> = {};
-            try {
-                data = rawText ? JSON.parse(rawText) : {};
-            } catch {
-                data = {};
-            }
-            if (!res.ok) {
-                throw new Error(data.message || data.error || `Pathao Aladdin HTTP ${res.status}`);
-            }
-            const rawStatus = data.data?.order_status || data.order_status || 'unknown';
-            const norm = normalizePathaoStatus(rawStatus);
-
-            return {
-                provider: 'pathao',
-                environment: activeEnv,
-                consignmentId,
-                status: rawStatus,
-                normalizedStatus: norm.internalCourierStatus,
-                suggestedOrderStatus: norm.suggestedOrderStatus,
-                deliveryFee: Number(data.data?.delivery_fee) || undefined,
-                lastUpdated: new Date(),
-                rawResponse: data,
-            };
+            return await this.fetchAladdinOrderStatus(consignmentId, config, activeEnv, controller.signal);
         } finally {
             clearTimeout(timeout);
         }

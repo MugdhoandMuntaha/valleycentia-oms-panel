@@ -154,10 +154,44 @@ export async function POST(
     };
 
     // 6. Transition order status if valid; otherwise flag needsReview = true
-    if (currentOrderStatus !== targetOrderStatus) {
+    const isStillPendingPickup =
+        currentOrderStatus === 'processing' &&
+        norm.internalCourierStatus === 'pending' &&
+        targetOrderStatus === 'shipped';
+
+    const autoBridgeTargets = new Set([
+        'in_transit',
+        'delivered',
+        'partial_delivered',
+        'courier_hold',
+        'returning',
+    ]);
+
+    if (currentOrderStatus !== targetOrderStatus && !isStillPendingPickup) {
         const allowedTransitions = VALID_ORDER_TRANSITIONS[currentOrderStatus] || [];
 
-        if (allowedTransitions.includes(targetOrderStatus)) {
+        if (currentOrderStatus === 'processing' && autoBridgeTargets.has(targetOrderStatus)) {
+            await order.save();
+            const shipRes = await updateOrderStatusInternal(
+                String(order._id),
+                'shipped',
+                `Courier Webhook [${prov.toUpperCase()}]: Pickup confirmed (${parsed.rawStatus})`,
+                { name: 'system:courier', isSystem: true },
+                { skipNotification: true, skipHandledIncrement: true, skipStorefrontSync: true }
+            );
+            if (!shipRes.error) {
+                await updateOrderStatusInternal(
+                    String(order._id),
+                    targetOrderStatus,
+                    `Courier Webhook [${prov.toUpperCase()}]: ${parsed.rawStatus} -> ${targetOrderStatus}`,
+                    { name: 'system:courier', isSystem: true }
+                );
+            } else {
+                order.courier.needsReview = true;
+                await order.save();
+                await notifyStorefront(['orders']);
+            }
+        } else if (allowedTransitions.includes(targetOrderStatus)) {
             await order.save();
             await updateOrderStatusInternal(
                 String(order._id),

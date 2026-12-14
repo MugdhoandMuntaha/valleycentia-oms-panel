@@ -41,6 +41,7 @@ import { getCourierAdapter } from '@/lib/couriers';
 import { getAllCouriersAvailability, getPathaoConfig, getProviderStatus, ProviderAvailability } from '@/lib/couriers/config';
 import { pathaoAdapter } from '@/lib/couriers/pathao';
 import { CourierProvider, BookParcelPayload } from '@/lib/couriers/types';
+import { buildPathaoTrackingUrl, extractParcelScanCandidates } from '@/lib/couriers/scanCodeParser';
 import { evaluateOrderRisk } from '@/lib/fraud/service';
 import { normalizeBdPhone } from '@/lib/fraud/phone';
 import { VALID_ORDER_TRANSITIONS } from '@/lib/constants/orderTransitions';
@@ -2137,8 +2138,10 @@ export async function bookCourier(
     if (bookRes.trackingCode) {
         order.trackingNumber = bookRes.trackingCode;
     }
-    if (bookRes.trackingUrl) {
-        order.trackingUrl = bookRes.trackingUrl;
+    const resolvedTrackingUrl =
+        bookRes.trackingUrl || (provider === 'pathao' ? buildPathaoTrackingUrl(bookRes.consignmentId) : undefined);
+    if (resolvedTrackingUrl) {
+        order.trackingUrl = resolvedTrackingUrl;
     }
     await order.save();
 
@@ -2155,7 +2158,7 @@ export async function bookCourier(
             environment: bookRes.environment || 'live',
             consignmentId: bookRes.consignmentId,
             rawStatus: bookRes.rawStatus || bookRes.status || 'booked',
-            normalizedStatus: 'processing',
+            normalizedStatus: 'pending',
             suggestedOrderStatus: 'processing',
             payloadHash,
             payload: bookRes.rawResponse || {},
@@ -2165,28 +2168,40 @@ export async function bookCourier(
         console.warn('[Courier Booking Event Log Error]:', evtErr);
     }
 
-    // Transition status cleanly without double handledCount increment or redundant notifications
+    // Keep newly booked courier orders in 'processing' until the delivery rider picks up
+    // the parcel or staff scans the POS/parcel label in Parcel Scan & QR.
     const actor = { userId: admin.userId, name: admin.name, isSystem: false };
+    const bookingNote = `Consignment booked with ${provider} (${bookRes.consignmentId}) — awaiting rider pickup / POS scan`;
     if (order.status === 'confirmed') {
         await updateOrderStatusInternal(
             sanitizedId,
             'processing',
-            `Consignment booked with ${provider} (${bookRes.consignmentId})`,
-            actor,
-            { skipNotification: true, skipHandledIncrement: true, skipStorefrontSync: true }
+            bookingNote,
+            actor
         );
+    } else {
+        await Order.updateOne(
+            { _id: sanitizedId },
+            {
+                $push: {
+                    activity: {
+                        type: 'note',
+                        by: admin.name,
+                        note: bookingNote,
+                        at: new Date(),
+                    },
+                },
+            }
+        );
+        revalidatePath('/admin/orders');
+        revalidatePath(`/admin/orders/${sanitizedId}`);
+        await notifyStorefront(['orders']);
     }
-    await updateOrderStatusInternal(
-        sanitizedId,
-        'shipped',
-        `Dispatched via ${provider}. Consignment: ${bookRes.consignmentId}`,
-        actor
-    );
 
     return {
         success: true,
         consignmentId: bookRes.consignmentId,
-        trackingUrl: bookRes.trackingUrl,
+        trackingUrl: resolvedTrackingUrl,
     };
 }
 
@@ -3163,6 +3178,8 @@ export async function bulkScheduleFollowUp(rawInput: {
 export interface ScannedParcelResult {
     found: boolean;
     order?: AdminOrderListItem;
+    matchedCode?: string;
+    extractedCode?: string;
     error?: string;
 }
 
@@ -3172,32 +3189,43 @@ export async function scanParcelLookup(rawCode: string): Promise<ScannedParcelRe
         return { found: false, error: 'Empty scan code' };
     }
 
-    const cleanCode = rawCode.trim().replace(/^#/, '');
-    if (!cleanCode) return { found: false, error: 'Empty code' };
+    const candidates = extractParcelScanCandidates(rawCode);
+    if (candidates.length === 0) return { found: false, error: 'Empty code' };
 
     await connectToDatabase();
 
-    const query: Record<string, unknown> = {
-        isDeleted: { $ne: true },
-        $or: [
-            { orderNumber: cleanCode },
-            { orderNumber: { $regex: `^${escapeRegex(cleanCode)}$`, $options: 'i' } },
-            { trackingNumber: cleanCode },
-            { 'courier.consignmentId': cleanCode },
-        ],
-    };
-
-    if (mongoose.Types.ObjectId.isValid(cleanCode)) {
-        (query.$or as Record<string, unknown>[]).push({ _id: new mongoose.Types.ObjectId(cleanCode) });
+    const orClauses: Record<string, unknown>[] = [];
+    for (const candidate of candidates) {
+        const ciRegex = { $regex: `^${escapeRegex(candidate)}$`, $options: 'i' };
+        orClauses.push(
+            { orderNumber: candidate },
+            { orderNumber: ciRegex },
+            { trackingNumber: candidate },
+            { trackingNumber: ciRegex },
+            { 'courier.consignmentId': candidate },
+            { 'courier.consignmentId': ciRegex }
+        );
+        if (mongoose.Types.ObjectId.isValid(candidate)) {
+            orClauses.push({ _id: new mongoose.Types.ObjectId(candidate) });
+        }
     }
 
-    const orderDoc = await Order.findOne(query).lean();
+    const orderDoc = await Order.findOne({
+        isDeleted: { $ne: true },
+        $or: orClauses,
+    }).lean();
+
     if (!orderDoc) {
-        return { found: false, error: `No order found matching code: "${cleanCode}"` };
+        return {
+            found: false,
+            extractedCode: candidates[0],
+            error: `No order found matching code: "${candidates[0]}"`,
+        };
     }
 
     return {
         found: true,
+        matchedCode: candidates[0],
         order: mapRawOrderToListItem(orderDoc as unknown as RawOrderDoc),
     };
 }
@@ -3235,27 +3263,40 @@ export async function handoverParcelScan(rawInput: {
         };
     }
 
-    if (input.courierProvider && (!order.courier || !order.courier.provider)) {
-        if (!order.courier) {
-            order.courier = {
-                provider: input.courierProvider as 'steadfast' | 'pathao' | 'redx' | 'carrybee',
-                consignmentId: null,
-                status: 'booked',
-                environment: 'live',
-                needsReview: false,
-                bookedAt: new Date(),
-                lastSyncedAt: new Date(),
-                codAmount: order.total,
-                courierCharge: null,
-            };
-        } else {
+    let courierDirty = false;
+    if (!order.courier && input.courierProvider) {
+        order.courier = {
+            provider: input.courierProvider as 'steadfast' | 'pathao' | 'redx' | 'carrybee',
+            consignmentId: null,
+            status: 'picked',
+            rawStatus: 'Picked Up (POS Scan)',
+            environment: 'live',
+            needsReview: false,
+            bookedAt: new Date(),
+            lastSyncedAt: new Date(),
+            codAmount: order.total,
+            courierCharge: null,
+        };
+        courierDirty = true;
+    } else if (order.courier) {
+        if (input.courierProvider && !order.courier.provider) {
             order.courier.provider = input.courierProvider as 'steadfast' | 'pathao' | 'redx' | 'carrybee';
+            courierDirty = true;
         }
+        if (!order.courier.status || ['booked', 'pending', 'accepted'].includes(order.courier.status)) {
+            order.courier.status = 'picked';
+            order.courier.rawStatus = 'Picked Up (POS Scan)';
+            order.courier.lastSyncedAt = new Date();
+            courierDirty = true;
+        }
+    }
+    if (courierDirty) {
         await order.save();
     }
 
+    const resolvedProvider = order.courier?.provider || input.courierProvider || 'Courier';
     const actor = { userId: admin.userId, name: admin.name, isSystem: false };
-    const handoffNote = `Courier Handover QR scan by ${admin.name} (${input.courierProvider || order.courier?.provider || 'Courier'})`;
+    const handoffNote = `Courier Handover QR scan by ${admin.name} (${resolvedProvider})`;
 
     // Step cleanly through intermediate state machine transitions so pending/on_hold/scheduled/confirmed orders succeed
     if (['pending', 'on_hold', 'scheduled'].includes(order.status)) {
@@ -3303,6 +3344,113 @@ export async function handoverParcelScan(rawInput: {
         success: true,
         order: mapRawOrderToListItem(fresh as unknown as RawOrderDoc),
     };
+}
+
+export async function linkAndHandoverParcelScan(rawInput: {
+    consignmentCode: string;
+    orderNumberOrId: string;
+    courierProvider?: string;
+}): Promise<{ success: boolean; error?: string; order?: AdminOrderListItem; alreadyShipped?: boolean }> {
+    const admin = await verifyAdminAuth();
+    const input = sanitizeNoSql(rawInput);
+
+    const consignmentCandidates = extractParcelScanCandidates(input.consignmentCode);
+    const consignmentId = consignmentCandidates[0];
+    if (!consignmentId) {
+        return { success: false, error: 'Missing scanned consignment code.' };
+    }
+
+    const targetCandidates = extractParcelScanCandidates(input.orderNumberOrId);
+    if (targetCandidates.length === 0) {
+        return { success: false, error: 'Please enter a ValleyCentia order number (e.g. VC-2911-713859).' };
+    }
+
+    await connectToDatabase();
+
+    const orClauses: Record<string, unknown>[] = [];
+    for (const candidate of targetCandidates) {
+        const ciRegex = { $regex: `^${escapeRegex(candidate)}$`, $options: 'i' };
+        orClauses.push(
+            { orderNumber: candidate },
+            { orderNumber: ciRegex },
+            { trackingNumber: candidate },
+            { trackingNumber: ciRegex }
+        );
+        if (mongoose.Types.ObjectId.isValid(candidate)) {
+            orClauses.push({ _id: new mongoose.Types.ObjectId(candidate) });
+        }
+    }
+
+    const order = await Order.findOne({
+        isDeleted: { $ne: true },
+        $or: orClauses,
+    });
+
+    if (!order) {
+        return { success: false, error: `No ValleyCentia order found matching "${targetCandidates[0]}".` };
+    }
+
+    const eligibleStatuses = ['confirmed', 'processing', 'pending', 'on_hold', 'scheduled', 'shipped', 'in_transit'];
+    if (!eligibleStatuses.includes(order.status)) {
+        return {
+            success: false,
+            error: `Order #${order.orderNumber} is in "${order.status}" status and cannot be linked for dispatch.`,
+        };
+    }
+
+    // Prevent overwriting or duplicating a consignment ID that belongs to a different active order
+    const conflicting = await Order.findOne({
+        _id: { $ne: order._id },
+        isDeleted: { $ne: true },
+        'courier.consignmentId': { $regex: `^${escapeRegex(consignmentId)}$`, $options: 'i' },
+    })
+        .select('orderNumber')
+        .lean();
+
+    if (conflicting) {
+        return {
+            success: false,
+            error: `Consignment "${consignmentId}" is already linked to Order #${conflicting.orderNumber}.`,
+        };
+    }
+
+    const resolvedProvider = (input.courierProvider || order.courier?.provider || 'pathao') as
+        | 'steadfast'
+        | 'pathao'
+        | 'redx'
+        | 'carrybee';
+
+    order.courier = {
+        provider: resolvedProvider,
+        consignmentId,
+        status: 'picked',
+        rawStatus: 'Picked Up (POS Scan)',
+        environment: order.courier?.environment || 'live',
+        needsReview: false,
+        bookedAt: order.courier?.bookedAt || new Date(),
+        lastSyncedAt: new Date(),
+        codAmount: order.courier?.codAmount ?? order.total,
+        courierCharge: order.courier?.courierCharge ?? null,
+    };
+
+    if (resolvedProvider === 'pathao' && !order.trackingUrl) {
+        order.trackingUrl = buildPathaoTrackingUrl(consignmentId);
+    }
+
+    order.activity = order.activity || [];
+    order.activity.push({
+        type: 'note',
+        by: admin.name,
+        note: `Linked POS/Consignment barcode ${consignmentId} (${resolvedProvider}) during parcel handover scan.`,
+        at: new Date(),
+    });
+
+    await order.save();
+
+    return handoverParcelScan({
+        orderId: String(order._id),
+        courierProvider: resolvedProvider,
+    });
 }
 
 export async function returnIntakeScan(rawInput: {

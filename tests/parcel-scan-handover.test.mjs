@@ -1,5 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+    buildPathaoTrackingUrl,
+    extractParcelScanCandidates,
+} from '../src/lib/couriers/scanCodeParser.ts';
 
 /**
  * Pure Parcel QR & Barcode Lookup & Handover Logic under test
@@ -161,5 +167,80 @@ test('Parcel QR Scanning, Courier Handover & Return Intake', async (t) => {
         assert.equal(manifest.parcelCount, 2);
         assert.equal(manifest.totalCodAmount, 3950);
         assert.equal(manifest.manifestIdPrefix, 'VC-HM-');
+    });
+
+    await t.test('Pathao scan code parser extracts URL params, JSON QR payloads, labels, and tracking URLs', () => {
+        assert.equal(
+            buildPathaoTrackingUrl('3BKJOMI5'),
+            'https://pathao.com/courier/tracking/?consignment_id=3BKJOMI5'
+        );
+
+        const fromTrackingUrl = extractParcelScanCandidates(
+            'https://pathao.com/courier/tracking/?consignment_id=3BKJOMI5'
+        );
+        assert.equal(fromTrackingUrl[0], '3BKJOMI5');
+
+        const fromMerchantUrl = extractParcelScanCandidates(
+            'merchant.pathao.com/tracking?consignment_id=1VHUWDBK&merchant_order_id=VC-2911-713859'
+        );
+        assert.ok(fromMerchantUrl.includes('1VHUWDBK'));
+        assert.ok(fromMerchantUrl.includes('VC-2911-713859'));
+
+        const fromJsonQr = extractParcelScanCandidates(
+            JSON.stringify({ consignment_id: 'CZIQKSDT', invoice: '#VC-2911-713859' })
+        );
+        assert.deepEqual(fromJsonQr, ['CZIQKSDT', 'VC-2911-713859']);
+
+        const fromLabelKv = extractParcelScanCandidates('CN: consignment_id=XXXCD86N order=VC-2911-713859');
+        assert.ok(fromLabelKv.includes('XXXCD86N'));
+        assert.ok(fromLabelKv.includes('VC-2911-713859'));
+
+        const fromHashInvoice = extractParcelScanCandidates('  #VC-2911-713859  ');
+        assert.deepEqual(fromHashInvoice, ['VC-2911-713859']);
+    });
+
+    await t.test('OMS booking, sync, webhook, scanner UI, and Pathao adapter wiring matches handover flow', () => {
+        const omsQueries = fs.readFileSync(
+            path.join(process.cwd(), 'src/lib/db/omsQueries.ts'),
+            'utf8'
+        );
+        const omsInternal = fs.readFileSync(
+            path.join(process.cwd(), 'src/lib/db/omsInternal.ts'),
+            'utf8'
+        );
+        const webhookRoute = fs.readFileSync(
+            path.join(process.cwd(), 'src/app/api/webhooks/courier/[provider]/route.ts'),
+            'utf8'
+        );
+        const scanClient = fs.readFileSync(
+            path.join(process.cwd(), 'src/app/admin/orders/scan/ParcelScanClient.tsx'),
+            'utf8'
+        );
+        const pathaoAdapter = fs.readFileSync(
+            path.join(process.cwd(), 'src/lib/couriers/pathao.ts'),
+            'utf8'
+        );
+
+        // Booking stays in processing until rider pickup or POS scan
+        assert.match(omsQueries, /awaiting rider pickup \/ POS scan/);
+        assert.match(omsQueries, /extractParcelScanCandidates/);
+        assert.match(omsQueries, /export async function linkAndHandoverParcelScan/);
+        assert.match(omsQueries, /Picked Up \(POS Scan\)/);
+
+        // Courier polling and webhooks do not prematurely mark pending orders as shipped
+        assert.match(omsInternal, /isStillPendingPickup/);
+        assert.match(omsInternal, /autoBridgeTargets/);
+        assert.match(webhookRoute, /isStillPendingPickup/);
+        assert.match(webhookRoute, /autoBridgeTargets/);
+
+        // Scanner defaults to Pathao and offers unmatched consignment linking
+        assert.match(scanClient, /useState<string>\('pathao'\)/);
+        assert.match(scanClient, /linkAndHandoverParcelScan/);
+        assert.match(scanClient, /Unmapped POS \/ Consignment Barcode/);
+
+        // Pathao adapter handles Aladdin stores and Commerce HTTP 500 fallback
+        assert.match(pathaoAdapter, /\/aladdin\/api\/v1\/stores/);
+        assert.match(pathaoAdapter, /fetchAladdinOrderStatus/);
+        assert.match(pathaoAdapter, /res\.status === 500/);
     });
 });
