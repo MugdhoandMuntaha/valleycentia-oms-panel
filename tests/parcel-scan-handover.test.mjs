@@ -435,6 +435,7 @@ test('Parcel QR Scanning, Courier Handover & Return Intake', async (t) => {
         assert.match(liveApiRoute, /scannedOrders/);
         assert.match(scanClient, /\/api\/admin\/orders\/scan\/live/);
         assert.match(scanClient, /Live Mobile Sync/);
+        assert.match(scanClient, /useState<'all' \| 'left' \| 'scanned'>\('left'\)/);
 
         const processingDbBefore = [
             {

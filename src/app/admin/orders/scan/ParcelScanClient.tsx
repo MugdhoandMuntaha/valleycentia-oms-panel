@@ -67,7 +67,7 @@ export default function ParcelScanClient({
 
     // Processing queue & Handover batch
     const [processingOrders, setProcessingOrders] = useState<ProcessingScanOrderItem[]>(initialProcessingOrders);
-    const [queueFilter, setQueueFilter] = useState<'all' | 'left' | 'scanned'>('all');
+    const [queueFilter, setQueueFilter] = useState<'all' | 'left' | 'scanned'>('left');
     const [queueSearch, setQueueSearch] = useState('');
     const [refreshingQueue, setRefreshingQueue] = useState(false);
     const [handoverBatch, setHandoverBatch] = useState<ScannedHandoverItem[]>([]);
@@ -1029,7 +1029,9 @@ export default function ParcelScanClient({
                                                 <td colSpan={6} style={{ padding: '36px 16px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
                                                     {processingOrders.length === 0
                                                         ? 'No processing orders waiting for handover right now.'
-                                                        : 'No processing orders match the selected filter.'}
+                                                        : queueFilter === 'left' && progress.total > 0 && progress.left === 0 && !queueSearch.trim()
+                                                            ? 'All processing orders have been scanned!'
+                                                            : 'No processing orders match the selected filter.'}
                                                 </td>
                                             </tr>
                                         ) : (
