@@ -549,5 +549,13 @@ describe('ValleyCentia OMS - Costing Calculation Engine', () => {
         assert.ok(clientSrc.includes('isSavingProduct') && clientSrc.includes('isSavingDefaults') && clientSrc.includes('isBulkApplying'));
         assert.ok(clientSrc.includes('delete next[editingProduct.productId]'));
         assert.ok(clientSrc.includes('setLocalProductOverrides({})'));
+
+        // Simplified 2-tab & progressive-disclosure Cost Calculator UI checks
+        assert.ok(clientSrc.includes('activeTab'));
+        assert.ok(clientSrc.includes('resultViewMode'));
+        assert.ok(clientSrc.includes('showCostsSection'));
+        assert.ok(clientSrc.includes('showDispatchSection'));
+        assert.ok(clientSrc.includes('showBreakdownSection'));
+        assert.ok(clientSrc.includes('loadProductById'));
     });
 });

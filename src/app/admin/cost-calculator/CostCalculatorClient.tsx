@@ -34,6 +34,8 @@ import {
     Zap,
     Layers,
     Edit3,
+    ChevronDown,
+    ChevronUp,
 } from 'lucide-react';
 import {
     calculateCosting,
@@ -152,6 +154,20 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
 
     const [selectedDropdownProductId, setSelectedDropdownProductId] = useState<string>('');
 
+    // Simplified workspace tabs, progressive disclosure & view mode
+    const [activeTab, setActiveTab] = useState<'calculator' | 'catalog'>(() =>
+        (initialParams.search && initialParams.search.trim()) ||
+        (initialParams.filter && initialParams.filter !== 'all') ||
+        (initialParams.page && initialParams.page > 1)
+            ? 'catalog'
+            : 'calculator'
+    );
+    const [resultViewMode, setResultViewMode] = useState<'unit' | 'total'>('unit');
+    const [showCostsSection, setShowCostsSection] = useState(false);
+    const [showDispatchSection, setShowDispatchSection] = useState(false);
+    const [showBreakdownSection, setShowBreakdownSection] = useState(false);
+    const [showDetailedColumns, setShowDetailedColumns] = useState(false);
+
     // ──────────────────────────────────────────────────────────────────────────
     // PART 1: WHAT-IF CALCULATOR STATE (Live client calculation)
     // ──────────────────────────────────────────────────────────────────────────
@@ -202,6 +218,8 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
         calcPriceIncludesVat,
         calcDispatchPoints,
     ]);
+
+    const liveUnitCalculation = useMemo(() => perUnit(liveCalculation), [liveCalculation]);
 
     // Dispatch point actions in what-if calculator
     const handleAddDispatchPoint = () => {
@@ -261,9 +279,10 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
         showToast('success', 'Loaded current system defaults and dispatch mix.');
     };
 
-    const handleLoadDropdownProduct = () => {
-        if (!selectedDropdownProductId) return;
-        const prod = allProductsList.find((p) => p.productId === selectedDropdownProductId);
+    const loadProductById = (productId: string) => {
+        setSelectedDropdownProductId(productId);
+        if (!productId) return;
+        const prod = allProductsList.find((p) => p.productId === productId);
         if (!prod) return;
 
         const hasPurchase = prod.purchasePrice !== null && prod.purchasePrice !== undefined;
@@ -288,7 +307,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
         if (!hasPurchase) {
             showToast('info', `Loaded "${prod.productName}" (purchase cost is not set yet — defaulted to ৳0).`);
         } else {
-            showToast('success', `Loaded "${prod.productName}" into What-If Calculator.`);
+            showToast('success', `Loaded "${prod.productName}" into calculator.`);
         }
     };
 
@@ -429,6 +448,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
 
     // Table navigation
     const updateTableQuery = (newFilter = statusFilter, newSearch = searchQuery, newSort = sortField, newOrder = sortOrder, newPage = 1) => {
+        setActiveTab('catalog');
         startTransition(() => {
             const params = new URLSearchParams();
             if (newFilter && newFilter !== 'all') params.set('filter', newFilter);
@@ -473,11 +493,12 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
             setCalcDispatchPoints(systemDefaults.dispatchPoints.map((p) => ({ ...p })));
         }
 
+        setActiveTab('calculator');
         window.scrollTo({ top: 0, behavior: 'smooth' });
         if (prod.purchasePrice === null) {
             showToast('info', `Loaded "${prod.productName}" (purchase cost is not set yet — defaulted to ৳0).`);
         } else {
-            showToast('success', `Loaded "${prod.productName}" into What-If Calculator.`);
+            showToast('success', `Loaded "${prod.productName}" into calculator.`);
         }
     };
 
@@ -750,8 +771,8 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 flexWrap: 'wrap',
-                gap: 16,
-                marginBottom: 20,
+                gap: 12,
+                marginBottom: 16,
             }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                     <div style={{
@@ -762,7 +783,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        color: 'var(--color-accent)',
+                        color: 'var(--color-text-accent)',
                     }}>
                         <Calculator size={20} />
                     </div>
@@ -771,13 +792,14 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                             Cost & Profit Calculator
                         </h1>
                         <p style={{ fontSize: 12, margin: '2px 0 0 0', color: 'var(--color-text-muted)' }}>
-                            Multi-dispatch point What-If modeling and product-level unit economics
+                            Quick product pricing, unit profit, and catalog margins
                         </p>
                     </div>
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <button
+                        type="button"
                         onClick={() => {
                             setDefaultsForm(systemDefaults);
                             setDefaultsDrawerOpen(true);
@@ -797,10 +819,11 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                         }}
                     >
                         <Settings size={14} />
-                        Default Costs & Dispatch Mix
+                        Default Costs
                     </button>
 
                     <button
+                        type="button"
                         onClick={() => {
                             setLocalProductOverrides({});
                             startTransition(() => router.refresh());
@@ -826,1269 +849,1410 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                 </div>
             </div>
 
-            {/* QUICK LOAD WEBSITE PRODUCT BAR */}
+            {/* WORKSPACE TAB BAR */}
             <div style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: 12,
-                background: 'var(--color-bg-secondary)',
-                border: '1px solid var(--color-border)',
-                borderRadius: 8,
-                padding: '12px 18px',
-                marginBottom: 16,
-                flexWrap: 'wrap',
-                boxShadow: '0 2px 10px rgba(0,0,0,0.15)',
+                gap: 8,
+                marginBottom: 18,
+                borderBottom: '1px solid var(--color-border)',
+                paddingBottom: 10,
             }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--color-accent)', fontSize: 12, fontWeight: 700 }}>
-                    <Package size={16} />
-                    <span>Select Website Product:</span>
-                </div>
-
-                <select
-                    value={selectedDropdownProductId}
-                    onChange={(e) => setSelectedDropdownProductId(e.target.value)}
-                    style={{
-                        flex: 1,
-                        minWidth: 260,
-                        padding: '7px 12px',
-                        background: 'var(--color-bg-tertiary)',
-                        border: '1px solid var(--color-border)',
-                        borderRadius: 6,
-                        color: 'var(--color-text-primary)',
-                        fontSize: 12,
-                        outline: 'none',
-                    }}
-                >
-                    <option value="">-- Choose a website product ({allProductsList.length} products available) --</option>
-                    {allProductsList.map((prod) => (
-                        <option key={prod.productId} value={prod.productId}>
-                            {prod.productName} — Selling: ৳{prod.sellingPrice.toLocaleString()}{prod.purchasePrice !== null ? ` | Cost: ৳${prod.purchasePrice}` : ''}{prod.sku ? ` (${prod.sku})` : ''}
-                        </option>
-                    ))}
-                </select>
-
                 <button
-                    onClick={handleLoadDropdownProduct}
-                    disabled={!selectedDropdownProductId}
+                    type="button"
+                    onClick={() => setActiveTab('calculator')}
                     style={{
-                        padding: '7px 16px',
-                        background: selectedDropdownProductId ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                        color: selectedDropdownProductId ? '#000' : 'var(--color-text-muted)',
-                        border: selectedDropdownProductId ? 'none' : '1px solid var(--color-border)',
-                        borderRadius: 6,
-                        fontSize: 12,
-                        fontWeight: 700,
-                        cursor: selectedDropdownProductId ? 'pointer' : 'not-allowed',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        boxShadow: selectedDropdownProductId ? '0 2px 8px rgba(201, 169, 110, 0.3)' : 'none',
-                        transition: 'all 0.15s ease',
-                    }}
-                >
-                    <Zap size={14} />
-                    <span>Load into Calculator</span>
-                </button>
-
-                <button
-                    onClick={handleCalculateAndSetPrices}
-                    disabled={!selectedDropdownProductId || isSettingPrices}
-                    title="Calculate outputs and set selling price, purchase cost, and operational cost overrides directly to this product"
-                    style={{
-                        padding: '7px 16px',
-                        background: selectedDropdownProductId ? '#15803d' : 'var(--color-bg-tertiary)',
-                        color: selectedDropdownProductId ? '#ffffff' : 'var(--color-text-muted)',
-                        border: selectedDropdownProductId ? '1px solid #22c55e' : '1px solid var(--color-border)',
-                        borderRadius: 6,
-                        fontSize: 12,
-                        fontWeight: 700,
-                        cursor: selectedDropdownProductId && !isSettingPrices ? 'pointer' : 'not-allowed',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        boxShadow: selectedDropdownProductId ? '0 2px 8px rgba(34, 197, 94, 0.25)' : 'none',
-                        transition: 'all 0.15s ease',
-                    }}
-                >
-                    <Save size={14} className={isSettingPrices ? 'animate-spin' : ''} />
-                    <span>{isSettingPrices ? 'Setting Prices...' : 'Calculate & Set Prices to Product'}</span>
-                </button>
-            </div>
-
-            {/* ================================================================== */}
-            {/* PART 1: WHAT-IF CALCULATOR RESULTS STRIP (AT THE TOP)              */}
-            {/* ================================================================== */}
-            <div style={{
-                background: 'var(--color-bg-secondary)',
-                border: '1px solid var(--color-border)',
-                borderRadius: 10,
-                padding: '16px 20px',
-                marginBottom: 20,
-                boxShadow: '0 4px 20px rgba(0,0,0,0.15)',
-            }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontSize: 13, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', color: 'var(--color-accent)' }}>
-                            Live What-If Results
-                        </span>
-                        <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>
-                            • Total Dispatch Volume: <strong style={{ color: 'var(--color-text-primary)' }}>{liveCalculation.units} units</strong> across {calcDispatchPoints.length} point{calcDispatchPoints.length > 1 ? 's' : ''}
-                        </span>
-                    </div>
-
-                    <div style={{ display: 'flex', gap: 8 }}>
-                        <button
-                            onClick={handleLoadDefaultsIntoCalculator}
-                            style={{
-                                padding: '4px 10px',
-                                background: 'var(--color-bg-tertiary)',
-                                border: '1px solid var(--color-border)',
-                                borderRadius: 5,
-                                fontSize: 11,
-                                color: 'var(--color-text-secondary)',
-                                cursor: 'pointer',
-                            }}
-                        >
-                            Load Defaults
-                        </button>
-                        <button
-                            onClick={handleResetCalculator}
-                            style={{
-                                padding: '4px 10px',
-                                background: 'transparent',
-                                border: '1px solid var(--color-border)',
-                                borderRadius: 5,
-                                fontSize: 11,
-                                color: 'var(--color-text-muted)',
-                                cursor: 'pointer',
-                            }}
-                        >
-                            Reset
-                        </button>
-                    </div>
-                </div>
-
-                {/* VALIDATION OR ZERO-UNITS WARNING BANNER */}
-                {(!liveCalculation.isValid || liveCalculation.isZeroUnits) && (
-                    <div style={{
-                        marginBottom: 12,
-                        padding: '10px 14px',
+                        padding: '8px 16px',
                         borderRadius: 8,
-                        background: 'var(--color-warning-bg)',
-                        border: '1px solid rgba(245, 158, 11, 0.35)',
-                        color: 'var(--color-warning-text)',
-                        fontSize: 12,
-                        display: 'flex',
+                        fontSize: 13,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        border: activeTab === 'calculator' ? '1px solid var(--color-accent)' : '1px solid var(--color-border)',
+                        background: activeTab === 'calculator' ? 'var(--color-accent)' : 'var(--color-bg-secondary)',
+                        color: activeTab === 'calculator' ? 'var(--color-accent-contrast)' : 'var(--color-text-secondary)',
+                    }}
+                >
+                    <Calculator size={14} />
+                    <span>Calculator</span>
+                </button>
+
+                <button
+                    type="button"
+                    onClick={() => setActiveTab('catalog')}
+                    style={{
+                        padding: '8px 16px',
+                        borderRadius: 8,
+                        fontSize: 13,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
                         alignItems: 'center',
                         gap: 8,
-                    }}>
-                        <AlertTriangle size={15} />
-                        <span>
-                            {!liveCalculation.isValid
-                                ? (liveCalculation.validationErrors?.[0] || 'Invalid calculator inputs.')
-                                : 'Total dispatch units is 0 — enter at least 1 dispatch unit below to compute totals & profit margins.'}
-                        </span>
-                    </div>
-                )}
-
-                {/* ROW 1: PRIMARY METRICS */}
-                <div style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-                    gap: 12,
-                    marginBottom: 12,
-                }}>
-                    {/* Revenue */}
-                    <div style={{ padding: '12px 14px', background: 'var(--color-bg-tertiary)', borderRadius: 8, border: '1px solid var(--color-border)' }}>
-                        <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>
-                            Net Revenue
-                        </div>
-                        <div style={{ fontSize: 20, fontWeight: 800, color: 'var(--color-text-primary)', marginTop: 4 }}>
-                            {formatMoney(liveCalculation.units > 0 ? liveCalculation.revenue : null)}
-                        </div>
-                        <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                            Net Unit Price: {formatMoney(liveCalculation.units > 0 ? liveCalculation.netUnitPrice : null)}
-                        </div>
-                    </div>
-
-                    {/* Gross Profit */}
-                    <div style={{ padding: '12px 14px', background: 'var(--color-bg-tertiary)', borderRadius: 8, border: '1px solid var(--color-border)' }}>
-                        <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>
-                            Gross Profit
-                        </div>
-                        <div style={{ fontSize: 20, fontWeight: 800, color: 'var(--color-text-primary)', marginTop: 4 }}>
-                            {formatMoney(liveCalculation.units > 0 ? liveCalculation.grossProfit : null)}
-                        </div>
-                        <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                            Gross Margin: <strong>{formatPercent(liveCalculation.grossMarginPercent)}</strong>
-                        </div>
-                    </div>
-
-                    {/* EBITDA */}
-                    <div style={{ padding: '12px 14px', background: 'var(--color-bg-tertiary)', borderRadius: 8, border: '1px solid var(--color-border)' }}>
-                        <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>
-                            EBITDA
-                        </div>
-                        <div style={{ fontSize: 20, fontWeight: 800, color: liveCalculation.ebitda >= 0 ? 'var(--color-text-primary)' : 'var(--color-error)', marginTop: 4 }}>
-                            {formatMoney(liveCalculation.units > 0 ? liveCalculation.ebitda : null)}
-                        </div>
-                        <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                            EBITDA Margin: <strong>{formatPercent(liveCalculation.ebitdaMarginPercent)}</strong>
-                        </div>
-                    </div>
-
-                    {/* Net Profit (Headline with Sign/Icon) */}
-                    <div style={{
-                        padding: '12px 14px',
-                        background: liveCalculation.isLoss ? 'rgba(239, 68, 68, 0.08)' : 'rgba(34, 197, 94, 0.08)',
-                        borderRadius: 8,
-                        border: `1px solid ${liveCalculation.isLoss ? 'rgba(239, 68, 68, 0.3)' : 'rgba(34, 197, 94, 0.3)'}`,
-                    }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <span style={{ fontSize: 11, fontWeight: 700, color: liveCalculation.isLoss ? '#ef4444' : '#22c55e', textTransform: 'uppercase' }}>
-                                Net Profit
-                            </span>
-                            {liveCalculation.isLoss ? (
-                                <ArrowDownRight size={16} color="#ef4444" />
-                            ) : (
-                                <ArrowUpRight size={16} color="#22c55e" />
-                            )}
-                        </div>
-                        <div style={{
-                            fontSize: 22,
-                            fontWeight: 900,
-                            color: liveCalculation.isLoss ? '#ef4444' : '#22c55e',
-                            marginTop: 4,
+                        border: activeTab === 'catalog' ? '1px solid var(--color-accent)' : '1px solid var(--color-border)',
+                        background: activeTab === 'catalog' ? 'var(--color-accent)' : 'var(--color-bg-secondary)',
+                        color: activeTab === 'catalog' ? 'var(--color-accent-contrast)' : 'var(--color-text-secondary)',
+                    }}
+                >
+                    <Package size={14} />
+                    <span>Product Catalog ({initialData.counts.all})</span>
+                    {initialData.counts.loss > 0 && (
+                        <span style={{
+                            fontSize: 10,
+                            fontWeight: 800,
+                            padding: '1px 6px',
+                            borderRadius: 9999,
+                            background: activeTab === 'catalog' ? 'rgba(0,0,0,0.18)' : 'var(--color-danger-bg)',
+                            color: activeTab === 'catalog' ? 'var(--color-accent-contrast)' : 'var(--color-danger-text)',
                         }}>
-                            {formatMoney(liveCalculation.units > 0 ? liveCalculation.netProfit : null)}
-                        </div>
-                        <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                            Headline Margin: <strong style={{ color: liveCalculation.isLoss ? '#ef4444' : '#22c55e' }}>{formatPercent(liveCalculation.netMarginPercent)}</strong>
-                        </div>
-                    </div>
-                </div>
-
-                {/* ROW 2: SECONDARY RATIOS & COST METRICS */}
-                <div style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-                    gap: 10,
-                    marginBottom: 12,
-                    fontSize: 12,
-                }}>
-                    <div style={{ padding: '8px 12px', background: 'var(--color-bg-elevated)', borderRadius: 6, border: '1px solid var(--color-border)' }}>
-                        <span style={{ color: 'var(--color-text-muted)' }}>Return Cost %: </span>
-                        <strong style={{ color: 'var(--color-warning)' }}>{formatPercent(liveCalculation.returnCostPercent)}</strong>
-                        <div style={{ fontSize: 10, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                            Total: {formatMoney(liveCalculation.returnCostTotal)} (Blended: {formatMoney(liveCalculation.blendedReturnCostPerUnit)}/u)
-                        </div>
-                    </div>
-
-                    <div style={{ padding: '8px 12px', background: 'var(--color-bg-elevated)', borderRadius: 6, border: '1px solid var(--color-border)' }}>
-                        <span style={{ color: 'var(--color-text-muted)' }}>Loss Amount: </span>
-                        <strong style={{ color: liveCalculation.lossAmount > 0 ? 'var(--color-error)' : 'var(--color-text-muted)' }}>
-                            {formatMoney(liveCalculation.lossAmount)}
-                        </strong>
-                        <div style={{ fontSize: 10, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                            Loss %: {formatPercent(liveCalculation.lossPercent)}
-                        </div>
-                    </div>
-
-                    <div style={{ padding: '8px 12px', background: 'var(--color-bg-elevated)', borderRadius: 6, border: '1px solid var(--color-border)' }}>
-                        <span style={{ color: 'var(--color-text-muted)' }}>COGS Total: </span>
-                        <strong>{formatMoney(liveCalculation.units > 0 ? liveCalculation.cogs : null)}</strong>
-                        <div style={{ fontSize: 10, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                            Product + Packaging ({formatMoney(liveCalculation.units > 0 ? liveCalculation.cogs / liveCalculation.units : null)}/u)
-                        </div>
-                    </div>
-
-                    <div style={{ padding: '8px 12px', background: 'var(--color-bg-elevated)', borderRadius: 6, border: '1px solid var(--color-border)' }}>
-                        <span style={{ color: 'var(--color-text-muted)' }}>Operating Exp: </span>
-                        <strong>{formatMoney(liveCalculation.operatingExpenses)}</strong>
-                        <div style={{ fontSize: 10, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                            Courier + Extra + Tech + Returns
-                        </div>
-                    </div>
-
-                    <div style={{ padding: '8px 12px', background: 'var(--color-bg-elevated)', borderRadius: 6, border: '1px solid var(--color-border)' }}>
-                        <span style={{ color: 'var(--color-text-muted)' }}>Tax & VAT: </span>
-                        <span>Tax: <strong>{formatMoney(liveCalculation.tax)}</strong></span>
-                        <div style={{ fontSize: 10, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                            VAT Collected (Info): {formatMoney(liveCalculation.vatAmount)}
-                        </div>
-                    </div>
-                </div>
-
-                {/* PER-POINT BREAKDOWN TABLE (Displayed when 2+ dispatch points) */}
-                {calcDispatchPoints.length >= 2 && (
-                    <div style={{
-                        marginTop: 12,
-                        padding: '10px 14px',
-                        background: 'var(--color-bg-tertiary)',
-                        borderRadius: 8,
-                        border: '1px solid var(--color-border)',
-                    }}>
-                        <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--color-text-accent)', textTransform: 'uppercase', marginBottom: 8 }}>
-                            Dispatch Points Volume & EBITDA Breakdown
-                        </div>
-                        <div style={{ overflowX: 'auto' }}>
-                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11, textAlign: 'left', color: 'var(--color-text-secondary)' }}>
-                                <thead>
-                                    <tr style={{ borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
-                                        <th style={{ padding: '6px 8px' }}>DISPATCH POINT</th>
-                                        <th style={{ padding: '6px 8px', textAlign: 'right' }}>DISPATCHES</th>
-                                        <th style={{ padding: '6px 8px', textAlign: 'right' }}>SHARE %</th>
-                                        <th style={{ padding: '6px 8px', textAlign: 'right' }}>RETURN COST / UNIT</th>
-                                        <th style={{ padding: '6px 8px', textAlign: 'right' }}>TOTAL RETURN COST</th>
-                                        <th style={{ padding: '6px 8px', textAlign: 'right' }}>RETURN COST SHARE %</th>
-                                        <th style={{ padding: '6px 8px', textAlign: 'right' }}>EBITDA CONTRIBUTION</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {liveCalculation.perPoint.map((pt) => (
-                                        <tr key={pt.id} style={{ borderBottom: '1px solid var(--color-subtle-border)' }}>
-                                            <td style={{ padding: '6px 8px', fontWeight: 600, color: 'var(--color-text-primary)' }}>{pt.name}</td>
-                                            <td style={{ padding: '6px 8px', textAlign: 'right' }}>{pt.dispatches}</td>
-                                            <td style={{ padding: '6px 8px', textAlign: 'right' }}>{pt.sharePercent.toFixed(2)}%</td>
-                                            <td style={{ padding: '6px 8px', textAlign: 'right' }}>{formatMoney(pt.returnCost)}</td>
-                                            <td style={{ padding: '6px 8px', textAlign: 'right' }}>{formatMoney(pt.returnCostTotal)}</td>
-                                            <td style={{ padding: '6px 8px', textAlign: 'right' }}>{pt.returnCostSharePercent.toFixed(2)}%</td>
-                                            <td style={{
-                                                padding: '6px 8px',
-                                                textAlign: 'right',
-                                                fontWeight: 700,
-                                                color: pt.ebitdaContribution >= 0 ? 'var(--color-success-text)' : 'var(--color-danger-text)',
-                                            }}>
-                                                {formatMoney(pt.ebitdaContribution)}
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                )}
+                            {initialData.counts.loss} loss
+                        </span>
+                    )}
+                </button>
             </div>
 
             {/* ================================================================== */}
-            {/* PART 1B: WHAT-IF CALCULATOR INPUT FORM                             */}
+            {/* TAB 1: SIMPLE 2-COLUMN COST & PROFIT CALCULATOR                    */}
             {/* ================================================================== */}
-            <div style={{
-                background: 'var(--color-bg-secondary)',
-                border: '1px solid var(--color-border)',
-                borderRadius: 10,
-                padding: '16px 20px',
-                marginBottom: 28,
-            }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
-                    <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text-primary)' }}>
-                        Calculator Parameters
-                        {selectedDropdownProductId && (
-                            <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 600, color: 'var(--color-accent)' }}>
-                                (Target: {allProductsList.find((p) => p.productId === selectedDropdownProductId)?.productName || 'Selected Product'})
-                            </span>
-                        )}
-                    </div>
+            {activeTab === 'calculator' && (() => {
+                const isUnitMode = resultViewMode === 'unit';
+                const headlineNetProfit = isUnitMode ? liveUnitCalculation.netProfit : liveCalculation.netProfit;
+                const headlineRevenue = isUnitMode ? liveUnitCalculation.revenue : (liveCalculation.units > 0 ? liveCalculation.revenue : null);
+                const headlineTotalCost = isUnitMode
+                    ? (liveUnitCalculation.cogs !== null && liveUnitCalculation.operatingExpenses !== null
+                        ? liveUnitCalculation.cogs + liveUnitCalculation.operatingExpenses
+                        : null)
+                    : (liveCalculation.units > 0 ? liveCalculation.cogs + liveCalculation.operatingExpenses : null);
+                const headlineGrossProfit = isUnitMode ? liveUnitCalculation.grossProfit : (liveCalculation.units > 0 ? liveCalculation.grossProfit : null);
+                const selectedProductObj = selectedDropdownProductId
+                    ? allProductsList.find((p) => p.productId === selectedDropdownProductId)
+                    : null;
+                const operationalPerUnit = calcPackagingCost + calcCourierCost + calcExtraExpense + calcTechnicalCost;
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <button
-                            type="button"
-                            onClick={handleResetCalculator}
-                            title="Reset all inputs back to default values"
-                            style={{
-                                padding: '4px 10px',
+                return (
+                    <div className="cost-calc-grid">
+                        {/* LEFT COLUMN: SIMPLE INPUTS WITH COLLAPSIBLE SECTIONS */}
+                        <div style={{
+                            background: 'var(--color-bg-secondary)',
+                            border: '1px solid var(--color-border)',
+                            borderRadius: 12,
+                            padding: 20,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 18,
+                        }}>
+                            {/* 1. Product Picker (Auto-loads on change) */}
+                            <div>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8, flexWrap: 'wrap' }}>
+                                    <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-text-primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                                        <Package size={14} color="var(--color-text-accent)" />
+                                        <span>Product (Optional — auto-loads prices)</span>
+                                    </label>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                        <button
+                                            type="button"
+                                            onClick={handleLoadDefaultsIntoCalculator}
+                                            style={{
+                                                background: 'none',
+                                                border: 'none',
+                                                padding: 0,
+                                                fontSize: 11,
+                                                fontWeight: 600,
+                                                color: 'var(--color-text-accent)',
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            Load Defaults
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={handleResetCalculator}
+                                            style={{
+                                                background: 'none',
+                                                border: 'none',
+                                                padding: 0,
+                                                fontSize: 11,
+                                                fontWeight: 600,
+                                                color: 'var(--color-text-muted)',
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            Reset
+                                        </button>
+                                    </div>
+                                </div>
+                                <select
+                                    value={selectedDropdownProductId}
+                                    onChange={(e) => loadProductById(e.target.value)}
+                                    style={{
+                                        width: '100%',
+                                        padding: '9px 12px',
+                                        background: 'var(--color-bg-tertiary)',
+                                        border: '1px solid var(--color-border)',
+                                        borderRadius: 8,
+                                        color: 'var(--color-text-primary)',
+                                        fontSize: 13,
+                                        outline: 'none',
+                                    }}
+                                >
+                                    <option value="">-- Custom / What-If Simulation ({allProductsList.length} catalog products) --</option>
+                                    {allProductsList.map((prod) => (
+                                        <option key={prod.productId} value={prod.productId}>
+                                            {prod.productName} — Sell: ৳{prod.sellingPrice.toLocaleString()}{prod.purchasePrice !== null ? ` | Cost: ৳${prod.purchasePrice}` : ''}{prod.sku ? ` (${prod.sku})` : ''}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            {/* 2. Core Pricing (Purchase + Selling + VAT Included) */}
+                            <div style={{
+                                padding: 16,
                                 background: 'var(--color-bg-tertiary)',
+                                borderRadius: 10,
                                 border: '1px solid var(--color-border)',
-                                borderRadius: 5,
-                                color: 'var(--color-text-muted)',
-                                fontSize: 11,
-                                fontWeight: 600,
-                                cursor: 'pointer',
-                            }}
-                        >
-                            Reset
-                        </button>
-                        <button
-                            type="button"
-                            onClick={handleLoadDefaultsIntoCalculator}
-                            title="Load current system default costs and dispatch mix"
-                            style={{
-                                padding: '4px 10px',
-                                background: 'var(--color-bg-tertiary)',
-                                border: '1px solid var(--color-border)',
-                                borderRadius: 5,
-                                color: 'var(--color-text-secondary)',
-                                fontSize: 11,
-                                fontWeight: 600,
-                                cursor: 'pointer',
-                            }}
-                        >
-                            Load Defaults
-                        </button>
-                        <button
-                            type="button"
-                            onClick={handleCalculateAndSetPrices}
-                            disabled={!selectedDropdownProductId || isSettingPrices}
-                            title="Persist What-If prices and costs directly to the target product"
-                            style={{
-                                padding: '4px 12px',
-                                background: selectedDropdownProductId ? '#15803d' : 'var(--color-bg-tertiary)',
-                                color: selectedDropdownProductId ? '#ffffff' : 'var(--color-text-muted)',
-                                border: selectedDropdownProductId ? '1px solid #22c55e' : '1px solid var(--color-border)',
-                                borderRadius: 5,
-                                fontSize: 11,
-                                fontWeight: 700,
-                                cursor: selectedDropdownProductId && !isSettingPrices ? 'pointer' : 'not-allowed',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 5,
-                            }}
-                        >
-                            <Save size={12} className={isSettingPrices ? 'animate-spin' : ''} />
-                            <span>{isSettingPrices ? 'Saving...' : 'Set to Product'}</span>
-                        </button>
-                    </div>
-                </div>
+                            }}>
+                                <div style={{
+                                    display: 'grid',
+                                    gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+                                    gap: 14,
+                                }}>
+                                    <div>
+                                        <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--color-text-secondary)', textTransform: 'uppercase', marginBottom: 6 }}>
+                                            Purchase Price (৳)
+                                        </label>
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            step="any"
+                                            value={calcPurchasePrice}
+                                            onChange={(e) => setCalcPurchasePrice(parseClampedNumber(e.target.value))}
+                                            style={{
+                                                width: '100%',
+                                                padding: '9px 12px',
+                                                background: 'var(--color-bg-secondary)',
+                                                border: '1px solid var(--color-border)',
+                                                borderRadius: 8,
+                                                color: 'var(--color-text-primary)',
+                                                fontSize: 15,
+                                                fontWeight: 700,
+                                            }}
+                                        />
+                                    </div>
 
-                <div style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
-                    gap: 12,
-                    marginBottom: 16,
-                }}>
-                    <div>
-                        <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
-                            Purchase Price (BDT)
-                        </label>
-                        <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={calcPurchasePrice}
-                            onChange={(e) => setCalcPurchasePrice(parseClampedNumber(e.target.value))}
-                            style={{
-                                width: '100%',
-                                padding: '6px 10px',
-                                background: 'var(--color-bg-tertiary)',
-                                border: '1px solid var(--color-border)',
-                                borderRadius: 6,
-                                color: 'var(--color-text-primary)',
-                                fontSize: 12,
-                            }}
-                        />
-                    </div>
+                                    <div>
+                                        <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--color-text-secondary)', textTransform: 'uppercase', marginBottom: 6 }}>
+                                            Selling Price (৳)
+                                        </label>
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            step="any"
+                                            value={calcSellingPrice}
+                                            onChange={(e) => setCalcSellingPrice(parseClampedNumber(e.target.value))}
+                                            style={{
+                                                width: '100%',
+                                                padding: '9px 12px',
+                                                background: 'var(--color-bg-secondary)',
+                                                border: '1px solid var(--color-border)',
+                                                borderRadius: 8,
+                                                color: 'var(--color-text-primary)',
+                                                fontSize: 15,
+                                                fontWeight: 700,
+                                            }}
+                                        />
+                                    </div>
+                                </div>
 
-                    <div>
-                        <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
-                            Selling Price (BDT)
-                        </label>
-                        <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={calcSellingPrice}
-                            onChange={(e) => setCalcSellingPrice(parseClampedNumber(e.target.value))}
-                            style={{
-                                width: '100%',
-                                padding: '6px 10px',
-                                background: 'var(--color-bg-tertiary)',
-                                border: '1px solid var(--color-border)',
-                                borderRadius: 6,
-                                color: 'var(--color-text-primary)',
-                                fontSize: 12,
-                            }}
-                        />
-                    </div>
+                                <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer', fontSize: 12, fontWeight: 600, color: 'var(--color-text-primary)' }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={calcPriceIncludesVat}
+                                            onChange={(e) => setCalcPriceIncludesVat(e.target.checked)}
+                                            style={{ accentColor: 'var(--color-accent)' }}
+                                        />
+                                        <span>Selling Price Includes VAT</span>
+                                    </label>
+                                    <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>
+                                        {calcPriceIncludesVat ? 'VAT deducted from price' : 'VAT added on top'}
+                                    </span>
+                                </div>
+                            </div>
 
-                    <div>
-                        <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
-                            Packaging Cost (BDT/u)
-                        </label>
-                        <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={calcPackagingCost}
-                            onChange={(e) => setCalcPackagingCost(parseClampedNumber(e.target.value))}
-                            style={{
-                                width: '100%',
-                                padding: '6px 10px',
-                                background: 'var(--color-bg-tertiary)',
-                                border: '1px solid var(--color-border)',
-                                borderRadius: 6,
-                                color: 'var(--color-text-primary)',
-                                fontSize: 12,
-                            }}
-                        />
-                    </div>
+                            {/* 3. Collapsible Section: Costs & Taxes */}
+                            <div style={{ border: '1px solid var(--color-border)', borderRadius: 10, overflow: 'hidden' }}>
+                                <button
+                                    type="button"
+                                    aria-expanded={showCostsSection}
+                                    onClick={() => setShowCostsSection(!showCostsSection)}
+                                    style={{
+                                        width: '100%',
+                                        padding: '12px 14px',
+                                        background: 'var(--color-bg-tertiary)',
+                                        border: 'none',
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        cursor: 'pointer',
+                                        color: 'var(--color-text-primary)',
+                                        fontSize: 13,
+                                        fontWeight: 700,
+                                    }}
+                                >
+                                    <span>Costs & Taxes</span>
+                                    <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                        <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)' }}>
+                                            ৳{operationalPerUnit.toFixed(0)}/u • VAT {calcVatPercent}% • Tax {calcTaxPercent}%
+                                        </span>
+                                        {showCostsSection ? <ChevronUp size={15} color="var(--color-text-muted)" /> : <ChevronDown size={15} color="var(--color-text-muted)" />}
+                                    </span>
+                                </button>
 
-                    <div>
-                        <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
-                            Courier Cost (BDT/u)
-                        </label>
-                        <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={calcCourierCost}
-                            onChange={(e) => setCalcCourierCost(parseClampedNumber(e.target.value))}
-                            style={{
-                                width: '100%',
-                                padding: '6px 10px',
-                                background: 'var(--color-bg-tertiary)',
-                                border: '1px solid var(--color-border)',
-                                borderRadius: 6,
-                                color: 'var(--color-text-primary)',
-                                fontSize: 12,
-                            }}
-                        />
-                    </div>
+                                {showCostsSection && (
+                                    <div style={{
+                                        padding: 14,
+                                        display: 'grid',
+                                        gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                                        gap: 12,
+                                        borderTop: '1px solid var(--color-border)',
+                                    }}>
+                                        <div>
+                                            <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
+                                                Packaging Cost (৳/u)
+                                            </label>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                step="any"
+                                                value={calcPackagingCost}
+                                                onChange={(e) => setCalcPackagingCost(parseClampedNumber(e.target.value))}
+                                                style={{
+                                                    width: '100%',
+                                                    padding: '6px 10px',
+                                                    background: 'var(--color-bg-tertiary)',
+                                                    border: '1px solid var(--color-border)',
+                                                    borderRadius: 6,
+                                                    color: 'var(--color-text-primary)',
+                                                    fontSize: 12,
+                                                }}
+                                            />
+                                        </div>
 
-                    <div>
-                        <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
-                            Extra Expense (BDT/u)
-                        </label>
-                        <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={calcExtraExpense}
-                            onChange={(e) => setCalcExtraExpense(parseClampedNumber(e.target.value))}
-                            style={{
-                                width: '100%',
-                                padding: '6px 10px',
-                                background: 'var(--color-bg-tertiary)',
-                                border: '1px solid var(--color-border)',
-                                borderRadius: 6,
-                                color: 'var(--color-text-primary)',
-                                fontSize: 12,
-                            }}
-                        />
-                    </div>
+                                        <div>
+                                            <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
+                                                Courier Cost (৳/u)
+                                            </label>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                step="any"
+                                                value={calcCourierCost}
+                                                onChange={(e) => setCalcCourierCost(parseClampedNumber(e.target.value))}
+                                                style={{
+                                                    width: '100%',
+                                                    padding: '6px 10px',
+                                                    background: 'var(--color-bg-tertiary)',
+                                                    border: '1px solid var(--color-border)',
+                                                    borderRadius: 6,
+                                                    color: 'var(--color-text-primary)',
+                                                    fontSize: 12,
+                                                }}
+                                            />
+                                        </div>
 
-                    <div>
-                        <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
-                            Technical Cost (BDT/u)
-                        </label>
-                        <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={calcTechnicalCost}
-                            onChange={(e) => setCalcTechnicalCost(parseClampedNumber(e.target.value))}
-                            style={{
-                                width: '100%',
-                                padding: '6px 10px',
-                                background: 'var(--color-bg-tertiary)',
-                                border: '1px solid var(--color-border)',
-                                borderRadius: 6,
-                                color: 'var(--color-text-primary)',
-                                fontSize: 12,
-                            }}
-                        />
-                    </div>
+                                        <div>
+                                            <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
+                                                Extra Expense (৳/u)
+                                            </label>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                step="any"
+                                                value={calcExtraExpense}
+                                                onChange={(e) => setCalcExtraExpense(parseClampedNumber(e.target.value))}
+                                                style={{
+                                                    width: '100%',
+                                                    padding: '6px 10px',
+                                                    background: 'var(--color-bg-tertiary)',
+                                                    border: '1px solid var(--color-border)',
+                                                    borderRadius: 6,
+                                                    color: 'var(--color-text-primary)',
+                                                    fontSize: 12,
+                                                }}
+                                            />
+                                        </div>
 
-                    <div>
-                        <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
-                            VAT Rate (%)
-                        </label>
-                        <input
-                            type="number"
-                            min="0"
-                            max="100"
-                            step="any"
-                            value={calcVatPercent}
-                            onChange={(e) => setCalcVatPercent(parseClampedNumber(e.target.value, 100))}
-                            style={{
-                                width: '100%',
-                                padding: '6px 10px',
-                                background: 'var(--color-bg-tertiary)',
-                                border: '1px solid var(--color-border)',
-                                borderRadius: 6,
-                                color: 'var(--color-text-primary)',
-                                fontSize: 12,
-                            }}
-                        />
-                    </div>
+                                        <div>
+                                            <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
+                                                Technical Cost (৳/u)
+                                            </label>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                step="any"
+                                                value={calcTechnicalCost}
+                                                onChange={(e) => setCalcTechnicalCost(parseClampedNumber(e.target.value))}
+                                                style={{
+                                                    width: '100%',
+                                                    padding: '6px 10px',
+                                                    background: 'var(--color-bg-tertiary)',
+                                                    border: '1px solid var(--color-border)',
+                                                    borderRadius: 6,
+                                                    color: 'var(--color-text-primary)',
+                                                    fontSize: 12,
+                                                }}
+                                            />
+                                        </div>
 
-                    <div>
-                        <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
-                            Tax Rate (%)
-                        </label>
-                        <input
-                            type="number"
-                            min="0"
-                            max="100"
-                            step="any"
-                            value={calcTaxPercent}
-                            onChange={(e) => setCalcTaxPercent(parseClampedNumber(e.target.value, 100))}
-                            style={{
-                                width: '100%',
-                                padding: '6px 10px',
-                                background: 'var(--color-bg-tertiary)',
-                                border: '1px solid var(--color-border)',
-                                borderRadius: 6,
-                                color: 'var(--color-text-primary)',
-                                fontSize: 12,
-                            }}
-                        />
-                    </div>
+                                        <div>
+                                            <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
+                                                VAT Rate (%)
+                                            </label>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                max="100"
+                                                step="any"
+                                                value={calcVatPercent}
+                                                onChange={(e) => setCalcVatPercent(parseClampedNumber(e.target.value, 100))}
+                                                style={{
+                                                    width: '100%',
+                                                    padding: '6px 10px',
+                                                    background: 'var(--color-bg-tertiary)',
+                                                    border: '1px solid var(--color-border)',
+                                                    borderRadius: 6,
+                                                    color: 'var(--color-text-primary)',
+                                                    fontSize: 12,
+                                                }}
+                                            />
+                                        </div>
 
-                    <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-                        <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>
-                            <input
-                                type="checkbox"
-                                checked={calcPriceIncludesVat}
-                                onChange={(e) => setCalcPriceIncludesVat(e.target.checked)}
-                                style={{ accentColor: 'var(--color-accent)' }}
-                            />
-                            <span>Selling Price Includes VAT</span>
-                        </label>
-                        <span style={{ fontSize: 10, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                            {calcPriceIncludesVat ? 'VAT deducted from price' : 'VAT added on top'}
-                        </span>
-                    </div>
-                </div>
+                                        <div>
+                                            <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: 4 }}>
+                                                Tax Rate (%)
+                                            </label>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                max="100"
+                                                step="any"
+                                                value={calcTaxPercent}
+                                                onChange={(e) => setCalcTaxPercent(parseClampedNumber(e.target.value, 100))}
+                                                style={{
+                                                    width: '100%',
+                                                    padding: '6px 10px',
+                                                    background: 'var(--color-bg-tertiary)',
+                                                    border: '1px solid var(--color-border)',
+                                                    borderRadius: 6,
+                                                    color: 'var(--color-text-primary)',
+                                                    fontSize: 12,
+                                                }}
+                                            />
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
 
-                {/* DISPATCH POINTS EDITOR */}
-                <div style={{
-                    padding: 12,
-                    background: 'var(--color-bg-tertiary)',
-                    borderRadius: 8,
-                    border: '1px solid var(--color-border)',
-                }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                        <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-text-primary)' }}>
-                            Dispatch Points (Volume & Return Costs)
+                            {/* 4. Collapsible Section: Dispatch Points & Return Cost */}
+                            <div style={{ border: '1px solid var(--color-border)', borderRadius: 10, overflow: 'hidden' }}>
+                                <button
+                                    type="button"
+                                    aria-expanded={showDispatchSection}
+                                    onClick={() => setShowDispatchSection(!showDispatchSection)}
+                                    style={{
+                                        width: '100%',
+                                        padding: '12px 14px',
+                                        background: 'var(--color-bg-tertiary)',
+                                        border: 'none',
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        cursor: 'pointer',
+                                        color: 'var(--color-text-primary)',
+                                        fontSize: 13,
+                                        fontWeight: 700,
+                                    }}
+                                >
+                                    <span>Dispatch Points & Returns</span>
+                                    <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                        <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)' }}>
+                                            {liveCalculation.units} u • {calcDispatchPoints.length} pt{calcDispatchPoints.length > 1 ? 's' : ''} • {formatMoney(liveCalculation.blendedReturnCostPerUnit)}/u
+                                        </span>
+                                        {showDispatchSection ? <ChevronUp size={15} color="var(--color-text-muted)" /> : <ChevronDown size={15} color="var(--color-text-muted)" />}
+                                    </span>
+                                </button>
+
+                                {showDispatchSection && (
+                                    <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid var(--color-border)' }}>
+                                        {calcDispatchPoints.map((pt, idx) => (
+                                            <div key={pt.id} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                                <span style={{ fontSize: 11, color: 'var(--color-text-muted)', width: 20 }}>#{idx + 1}</span>
+
+                                                <input
+                                                    type="text"
+                                                    value={pt.name}
+                                                    placeholder="Dispatch Point Name"
+                                                    onChange={(e) => handleUpdateDispatchPoint(pt.id, 'name', e.target.value)}
+                                                    style={{
+                                                        flex: 2,
+                                                        minWidth: 130,
+                                                        padding: '5px 8px',
+                                                        background: 'var(--color-bg-tertiary)',
+                                                        border: '1px solid var(--color-border)',
+                                                        borderRadius: 5,
+                                                        color: 'var(--color-text-primary)',
+                                                        fontSize: 12,
+                                                    }}
+                                                />
+
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 100 }}>
+                                                    <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>Units:</span>
+                                                    <input
+                                                        type="number"
+                                                        min="0"
+                                                        step="1"
+                                                        value={pt.dispatches}
+                                                        onChange={(e) => handleUpdateDispatchPoint(pt.id, 'dispatches', e.target.value)}
+                                                        style={{
+                                                            width: '100%',
+                                                            padding: '5px 8px',
+                                                            background: 'var(--color-bg-tertiary)',
+                                                            border: '1px solid var(--color-border)',
+                                                            borderRadius: 5,
+                                                            color: 'var(--color-text-primary)',
+                                                            fontSize: 12,
+                                                        }}
+                                                    />
+                                                </div>
+
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 110 }}>
+                                                    <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>Return:</span>
+                                                    <input
+                                                        type="number"
+                                                        min="0"
+                                                        step="any"
+                                                        value={pt.returnCost}
+                                                        onChange={(e) => handleUpdateDispatchPoint(pt.id, 'returnCost', e.target.value)}
+                                                        style={{
+                                                            width: '100%',
+                                                            padding: '5px 8px',
+                                                            background: 'var(--color-bg-tertiary)',
+                                                            border: '1px solid var(--color-border)',
+                                                            borderRadius: 5,
+                                                            color: 'var(--color-text-primary)',
+                                                            fontSize: 12,
+                                                        }}
+                                                    />
+                                                </div>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleRemoveDispatchPoint(pt.id)}
+                                                    disabled={calcDispatchPoints.length <= 1}
+                                                    style={{
+                                                        padding: '5px 8px',
+                                                        background: 'transparent',
+                                                        border: '1px solid var(--color-border)',
+                                                        borderRadius: 5,
+                                                        color: calcDispatchPoints.length <= 1 ? 'var(--color-border)' : 'var(--color-error)',
+                                                        cursor: calcDispatchPoints.length <= 1 ? 'not-allowed' : 'pointer',
+                                                    }}
+                                                    title="Remove Dispatch Point"
+                                                >
+                                                    <Trash2 size={12} />
+                                                </button>
+                                            </div>
+                                        ))}
+
+                                        <div style={{ marginTop: 4 }}>
+                                            <button
+                                                type="button"
+                                                onClick={handleAddDispatchPoint}
+                                                disabled={calcDispatchPoints.length >= 10}
+                                                style={{
+                                                    padding: '5px 12px',
+                                                    background: 'var(--color-bg-tertiary)',
+                                                    border: '1px solid var(--color-border)',
+                                                    borderRadius: 5,
+                                                    fontSize: 11,
+                                                    fontWeight: 600,
+                                                    color: calcDispatchPoints.length >= 10 ? 'var(--color-text-muted)' : 'var(--color-text-accent)',
+                                                    cursor: calcDispatchPoints.length >= 10 ? 'not-allowed' : 'pointer',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: 4,
+                                                }}
+                                            >
+                                                <Plus size={12} />
+                                                Add Dispatch Point {calcDispatchPoints.length >= 10 ? '(Max 10 reached)' : ''}
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
                         </div>
-                        <div style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>
-                            Total Units: <strong style={{ color: 'var(--color-text-primary)' }}>{liveCalculation.units}</strong> • Blended Return: <strong style={{ color: 'var(--color-warning)' }}>{formatMoney(liveCalculation.blendedReturnCostPerUnit)}/u</strong>
+
+                        {/* RIGHT COLUMN: STICKY PROFIT RESULT CARD */}
+                        <div style={{
+                            position: 'sticky',
+                            top: 16,
+                            background: 'var(--color-bg-secondary)',
+                            border: '1px solid var(--color-border)',
+                            borderRadius: 12,
+                            padding: 20,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 14,
+                        }}>
+                            {/* Header + Per Unit / Total Toggle */}
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-text-primary)' }}>
+                                    Profit Summary
+                                </span>
+                                <div style={{
+                                    display: 'inline-flex',
+                                    background: 'var(--color-bg-tertiary)',
+                                    border: '1px solid var(--color-border)',
+                                    borderRadius: 8,
+                                    padding: 2,
+                                }}>
+                                    <button
+                                        type="button"
+                                        onClick={() => setResultViewMode('unit')}
+                                        style={{
+                                            padding: '4px 10px',
+                                            borderRadius: 6,
+                                            border: 'none',
+                                            fontSize: 11,
+                                            fontWeight: 700,
+                                            cursor: 'pointer',
+                                            background: isUnitMode ? 'var(--color-accent)' : 'transparent',
+                                            color: isUnitMode ? 'var(--color-accent-contrast)' : 'var(--color-text-muted)',
+                                        }}
+                                    >
+                                        Per Unit
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setResultViewMode('total')}
+                                        style={{
+                                            padding: '4px 10px',
+                                            borderRadius: 6,
+                                            border: 'none',
+                                            fontSize: 11,
+                                            fontWeight: 700,
+                                            cursor: 'pointer',
+                                            background: !isUnitMode ? 'var(--color-accent)' : 'transparent',
+                                            color: !isUnitMode ? 'var(--color-accent-contrast)' : 'var(--color-text-muted)',
+                                        }}
+                                    >
+                                        Total ({liveCalculation.units}u)
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* Validation / Zero Units Banner */}
+                            {(!liveCalculation.isValid || liveCalculation.isZeroUnits) && (
+                                <div style={{
+                                    padding: '10px 12px',
+                                    borderRadius: 8,
+                                    background: 'var(--color-warning-bg)',
+                                    border: '1px solid rgba(245, 158, 11, 0.35)',
+                                    color: 'var(--color-warning-text)',
+                                    fontSize: 12,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 8,
+                                }}>
+                                    <AlertTriangle size={14} />
+                                    <span>
+                                        {!liveCalculation.isValid
+                                            ? (liveCalculation.validationErrors?.[0] || 'Invalid calculator inputs.')
+                                            : 'Total dispatch units is 0 — open Dispatch Points to set at least 1 unit.'}
+                                    </span>
+                                </div>
+                            )}
+
+                            {/* Hero Net Profit Card */}
+                            <div style={{
+                                padding: '16px 18px',
+                                borderRadius: 10,
+                                background: liveCalculation.isLoss ? 'var(--color-danger-bg)' : 'var(--color-success-bg)',
+                                border: `1px solid ${liveCalculation.isLoss ? 'rgba(239, 68, 68, 0.3)' : 'rgba(34, 197, 94, 0.3)'}`,
+                            }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <span style={{
+                                        fontSize: 11,
+                                        fontWeight: 700,
+                                        textTransform: 'uppercase',
+                                        letterSpacing: '0.4px',
+                                        color: liveCalculation.isLoss ? 'var(--color-danger-text)' : 'var(--color-success-text)',
+                                    }}>
+                                        Net {liveCalculation.isLoss ? 'Loss' : 'Profit'} ({isUnitMode ? 'Per Unit' : `Batch ${liveCalculation.units}u`})
+                                    </span>
+                                    <span style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        fontSize: 12,
+                                        fontWeight: 800,
+                                        color: liveCalculation.isLoss ? 'var(--color-danger-text)' : 'var(--color-success-text)',
+                                    }}>
+                                        {liveCalculation.isLoss ? <ArrowDownRight size={14} /> : <ArrowUpRight size={14} />}
+                                        {formatPercent(liveCalculation.netMarginPercent)} margin
+                                    </span>
+                                </div>
+
+                                <div style={{
+                                    fontSize: 28,
+                                    fontWeight: 900,
+                                    color: liveCalculation.isLoss ? 'var(--color-danger-text)' : 'var(--color-success-text)',
+                                    marginTop: 6,
+                                    lineHeight: 1.1,
+                                }}>
+                                    {formatMoney(liveCalculation.units > 0 ? headlineNetProfit : null)}
+                                </div>
+
+                                <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginTop: 6 }}>
+                                    {isUnitMode
+                                        ? `Total batch (${liveCalculation.units}u): ${formatMoney(liveCalculation.units > 0 ? liveCalculation.netProfit : null)}`
+                                        : `Per unit: ${formatMoney(liveCalculation.units > 0 ? liveUnitCalculation.netProfit : null)}/u`}
+                                </div>
+                            </div>
+
+                            {/* 3 Compact Key Metrics */}
+                            <div style={{
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 8,
+                                padding: '12px 14px',
+                                background: 'var(--color-bg-tertiary)',
+                                borderRadius: 10,
+                                border: '1px solid var(--color-border)',
+                                fontSize: 13,
+                            }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <span style={{ color: 'var(--color-text-secondary)' }}>Net Revenue</span>
+                                    <strong style={{ color: 'var(--color-text-primary)' }}>{formatMoney(headlineRevenue)}</strong>
+                                </div>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <span style={{ color: 'var(--color-text-secondary)' }}>Total Cost (COGS + OpEx)</span>
+                                    <strong style={{ color: 'var(--color-text-primary)' }}>{formatMoney(headlineTotalCost)}</strong>
+                                </div>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid var(--color-border)', paddingTop: 8 }}>
+                                    <span style={{ color: 'var(--color-text-secondary)' }}>
+                                        Gross Profit ({formatPercent(liveCalculation.grossMarginPercent)})
+                                    </span>
+                                    <strong style={{ color: 'var(--color-text-primary)' }}>{formatMoney(headlineGrossProfit)}</strong>
+                                </div>
+                            </div>
+
+                            {/* Primary Save CTA */}
+                            <button
+                                type="button"
+                                onClick={handleCalculateAndSetPrices}
+                                disabled={!selectedDropdownProductId || isSettingPrices}
+                                title="Calculate outputs and save selling price, purchase cost, and operational cost overrides directly to this product"
+                                style={{
+                                    width: '100%',
+                                    padding: '10px 16px',
+                                    background: selectedDropdownProductId ? '#15803d' : 'var(--color-bg-tertiary)',
+                                    color: selectedDropdownProductId ? '#ffffff' : 'var(--color-text-muted)',
+                                    border: selectedDropdownProductId ? '1px solid #22c55e' : '1px solid var(--color-border)',
+                                    borderRadius: 8,
+                                    fontSize: 13,
+                                    fontWeight: 700,
+                                    cursor: selectedDropdownProductId && !isSettingPrices ? 'pointer' : 'not-allowed',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: 8,
+                                }}
+                            >
+                                <Save size={14} className={isSettingPrices ? 'animate-spin' : ''} />
+                                <span>
+                                    {isSettingPrices
+                                        ? 'Saving Prices...'
+                                        : selectedProductObj
+                                            ? `Save Prices to "${selectedProductObj.productName}"`
+                                            : 'Select a product to save prices'}
+                                </span>
+                            </button>
+
+                            {/* Collapsible Detailed Financial Breakdown */}
+                            <div style={{ border: '1px solid var(--color-border)', borderRadius: 10, overflow: 'hidden' }}>
+                                <button
+                                    type="button"
+                                    aria-expanded={showBreakdownSection}
+                                    onClick={() => setShowBreakdownSection(!showBreakdownSection)}
+                                    style={{
+                                        width: '100%',
+                                        padding: '10px 14px',
+                                        background: 'var(--color-bg-tertiary)',
+                                        border: 'none',
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        cursor: 'pointer',
+                                        color: 'var(--color-text-primary)',
+                                        fontSize: 12,
+                                        fontWeight: 700,
+                                    }}
+                                >
+                                    <span>Detailed Financial Breakdown</span>
+                                    {showBreakdownSection ? <ChevronUp size={15} color="var(--color-text-muted)" /> : <ChevronDown size={15} color="var(--color-text-muted)" />}
+                                </button>
+
+                                {showBreakdownSection && (
+                                    <div style={{ padding: 14, borderTop: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12 }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                                            <span style={{ color: 'var(--color-text-muted)' }}>COGS (Product + Packaging)</span>
+                                            <strong style={{ color: 'var(--color-text-primary)' }}>
+                                                {formatMoney(isUnitMode ? liveUnitCalculation.cogs : (liveCalculation.units > 0 ? liveCalculation.cogs : null))}
+                                            </strong>
+                                        </div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                                            <span style={{ color: 'var(--color-text-muted)' }}>Operating Expenses (Courier + Extra + Tech + Returns)</span>
+                                            <strong style={{ color: 'var(--color-text-primary)' }}>
+                                                {formatMoney(isUnitMode ? liveUnitCalculation.operatingExpenses : liveCalculation.operatingExpenses)}
+                                            </strong>
+                                        </div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                                            <span style={{ color: 'var(--color-text-muted)' }}>
+                                                Return Cost ({formatPercent(liveCalculation.returnCostPercent)} • Blended {formatMoney(liveCalculation.blendedReturnCostPerUnit)}/u)
+                                            </span>
+                                            <strong style={{ color: 'var(--color-warning-text)' }}>
+                                                {formatMoney(isUnitMode ? liveUnitCalculation.returnCost : liveCalculation.returnCostTotal)}
+                                            </strong>
+                                        </div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                                            <span style={{ color: 'var(--color-text-muted)' }}>
+                                                EBITDA ({formatPercent(liveCalculation.ebitdaMarginPercent)})
+                                            </span>
+                                            <strong style={{ color: liveCalculation.ebitda >= 0 ? 'var(--color-text-primary)' : 'var(--color-danger-text)' }}>
+                                                {formatMoney(isUnitMode ? liveUnitCalculation.ebitda : (liveCalculation.units > 0 ? liveCalculation.ebitda : null))}
+                                            </strong>
+                                        </div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                                            <span style={{ color: 'var(--color-text-muted)' }}>Tax & VAT Collected (Info)</span>
+                                            <strong style={{ color: 'var(--color-text-primary)' }}>
+                                                {formatMoney(isUnitMode ? liveUnitCalculation.tax : liveCalculation.tax)} / {formatMoney(liveCalculation.vatAmount)}
+                                            </strong>
+                                        </div>
+                                        {liveCalculation.lossAmount > 0 && (
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--color-danger-text)' }}>
+                                                <span>Loss Amount ({formatPercent(liveCalculation.lossPercent)})</span>
+                                                <strong>{formatMoney(isUnitMode ? liveUnitCalculation.lossAmount : liveCalculation.lossAmount)}</strong>
+                                            </div>
+                                        )}
+
+                                        {/* Per-point breakdown table when 2+ dispatch points */}
+                                        {calcDispatchPoints.length >= 2 && (
+                                            <div style={{
+                                                marginTop: 6,
+                                                padding: '10px 12px',
+                                                background: 'var(--color-bg-tertiary)',
+                                                borderRadius: 8,
+                                                border: '1px solid var(--color-border)',
+                                            }}>
+                                                <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--color-text-accent)', textTransform: 'uppercase', marginBottom: 6 }}>
+                                                    Dispatch Points EBITDA Breakdown
+                                                </div>
+                                                <div style={{ overflowX: 'auto' }}>
+                                                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11, textAlign: 'left', color: 'var(--color-text-secondary)' }}>
+                                                        <thead>
+                                                            <tr style={{ borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
+                                                                <th style={{ padding: '4px 6px' }}>POINT</th>
+                                                                <th style={{ padding: '4px 6px', textAlign: 'right' }}>UNITS</th>
+                                                                <th style={{ padding: '4px 6px', textAlign: 'right' }}>RET / U</th>
+                                                                <th style={{ padding: '4px 6px', textAlign: 'right' }}>EBITDA</th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody>
+                                                            {liveCalculation.perPoint.map((pt) => (
+                                                                <tr key={pt.id} style={{ borderBottom: '1px solid var(--color-subtle-border)' }}>
+                                                                    <td style={{ padding: '4px 6px', fontWeight: 600, color: 'var(--color-text-primary)' }}>{pt.name}</td>
+                                                                    <td style={{ padding: '4px 6px', textAlign: 'right' }}>{pt.dispatches}</td>
+                                                                    <td style={{ padding: '4px 6px', textAlign: 'right' }}>{formatMoney(pt.returnCost)}</td>
+                                                                    <td style={{
+                                                                        padding: '4px 6px',
+                                                                        textAlign: 'right',
+                                                                        fontWeight: 700,
+                                                                        color: pt.ebitdaContribution >= 0 ? 'var(--color-success-text)' : 'var(--color-danger-text)',
+                                                                    }}>
+                                                                        {formatMoney(pt.ebitdaContribution)}
+                                                                    </td>
+                                                                </tr>
+                                                            ))}
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
                         </div>
                     </div>
+                );
+            })()}
 
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                        {calcDispatchPoints.map((pt, idx) => (
-                            <div key={pt.id} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                <span style={{ fontSize: 11, color: 'var(--color-text-muted)', width: 20 }}>#{idx + 1}</span>
+            <style>{`
+                .cost-calc-grid {
+                    display: grid;
+                    grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.85fr);
+                    gap: 20px;
+                    align-items: start;
+                }
+                @media (max-width: 960px) {
+                    .cost-calc-grid {
+                        grid-template-columns: 1fr;
+                    }
+                }
+            `}</style>
 
+            {/* ================================================================== */}
+            {/* TAB 2: PRODUCT CATALOG (UNIT ECONOMICS & BULK UPDATES)             */}
+            {/* ================================================================== */}
+            {activeTab === 'catalog' && (
+                <>
+                    <div style={{
+                        background: 'var(--color-bg-secondary)',
+                        border: '1px solid var(--color-border)',
+                        borderRadius: 10,
+                        padding: '14px 18px',
+                        marginBottom: 16,
+                    }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 12 }}>
+                            <div>
+                                <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--color-text-primary)' }}>
+                                    Product Catalog Unit Economics
+                                </div>
+                                <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginTop: 2 }}>
+                                    Per-unit profit & margins using default dispatch mix (click Calc to load into calculator)
+                                </div>
+                            </div>
+
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                {selectedIds.length > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setBulkApplyModalOpen(true)}
+                                        style={{
+                                            padding: '6px 12px',
+                                            background: 'var(--color-accent)',
+                                            color: 'var(--color-accent-contrast)',
+                                            border: 'none',
+                                            borderRadius: 6,
+                                            fontSize: 12,
+                                            fontWeight: 700,
+                                            cursor: 'pointer',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: 6,
+                                        }}
+                                    >
+                                        <Layers size={13} />
+                                        Apply Defaults ({selectedIds.length})
+                                    </button>
+                                )}
+
+                                <button
+                                    type="button"
+                                    onClick={() => setShowDetailedColumns(!showDetailedColumns)}
+                                    style={{
+                                        padding: '6px 12px',
+                                        background: showDetailedColumns ? 'var(--color-accent-glow)' : 'var(--color-bg-tertiary)',
+                                        color: showDetailedColumns ? 'var(--color-text-accent)' : 'var(--color-text-secondary)',
+                                        border: showDetailedColumns ? '1px solid var(--color-accent)' : '1px solid var(--color-border)',
+                                        borderRadius: 6,
+                                        fontSize: 12,
+                                        fontWeight: 600,
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    {showDetailedColumns ? 'Simple View' : 'More Columns'}
+                                </button>
+
+                                <button
+                                    type="button"
+                                    onClick={handleExportCsv}
+                                    style={{
+                                        padding: '6px 12px',
+                                        background: 'var(--color-bg-tertiary)',
+                                        color: 'var(--color-text-primary)',
+                                        border: '1px solid var(--color-border)',
+                                        borderRadius: 6,
+                                        fontSize: 12,
+                                        fontWeight: 600,
+                                        cursor: 'pointer',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: 6,
+                                    }}
+                                >
+                                    <Download size={13} />
+                                    Export CSV
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* SEARCH & FILTER CHIPS */}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                {[
+                                    { id: 'all', label: 'All Products', count: initialData.counts.all },
+                                    { id: 'profitable', label: 'Profitable', count: initialData.counts.profitable },
+                                    { id: 'loss', label: 'Loss-Making', count: initialData.counts.loss },
+                                    { id: 'cost_missing', label: 'Cost Missing', count: initialData.counts.costMissing },
+                                    { id: 'price_missing', label: 'Price Missing', count: initialData.counts.priceMissing },
+                                ].map((chip) => (
+                                    <button
+                                        key={chip.id}
+                                        type="button"
+                                        onClick={() => {
+                                            setStatusFilter(chip.id as any);
+                                            updateTableQuery(chip.id as any, searchQuery, sortField, sortOrder, 1);
+                                        }}
+                                        style={{
+                                            padding: '5px 10px',
+                                            borderRadius: 6,
+                                            fontSize: 11,
+                                            fontWeight: statusFilter === chip.id ? 700 : 500,
+                                            background: statusFilter === chip.id ? 'var(--color-bg-elevated)' : 'transparent',
+                                            color: statusFilter === chip.id ? 'var(--color-text-accent)' : 'var(--color-text-muted)',
+                                            border: `1px solid ${statusFilter === chip.id ? 'var(--color-accent)' : 'var(--color-border)'}`,
+                                            cursor: 'pointer',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: 5,
+                                        }}
+                                    >
+                                        <span>{chip.label}</span>
+                                        <span style={{ fontSize: 10, opacity: 0.8 }}>({chip.count})</span>
+                                    </button>
+                                ))}
+                            </div>
+
+                            <form onSubmit={handleSearchSubmit} style={{ display: 'flex', alignItems: 'center', position: 'relative', minWidth: 240 }}>
+                                <Search size={14} color="var(--color-text-muted)" style={{ position: 'absolute', left: 10 }} />
                                 <input
                                     type="text"
-                                    value={pt.name}
-                                    placeholder="Dispatch Point Name"
-                                    onChange={(e) => handleUpdateDispatchPoint(pt.id, 'name', e.target.value)}
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    placeholder="Search by product name or SKU..."
                                     style={{
-                                        flex: 2,
-                                        minWidth: 150,
-                                        padding: '5px 8px',
-                                        background: 'var(--color-bg-secondary)',
+                                        width: '100%',
+                                        padding: '6px 12px 6px 30px',
+                                        background: 'var(--color-bg-tertiary)',
                                         border: '1px solid var(--color-border)',
-                                        borderRadius: 5,
+                                        borderRadius: 6,
                                         color: 'var(--color-text-primary)',
                                         fontSize: 12,
                                     }}
                                 />
-
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 120 }}>
-                                    <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>Units:</span>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        step="1"
-                                        value={pt.dispatches}
-                                        onChange={(e) => handleUpdateDispatchPoint(pt.id, 'dispatches', e.target.value)}
-                                        style={{
-                                            width: '100%',
-                                            padding: '5px 8px',
-                                            background: 'var(--color-bg-secondary)',
-                                            border: '1px solid var(--color-border)',
-                                            borderRadius: 5,
-                                            color: 'var(--color-text-primary)',
-                                            fontSize: 12,
-                                        }}
-                                    />
-                                </div>
-
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 140 }}>
-                                    <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>Return:</span>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        step="any"
-                                        value={pt.returnCost}
-                                        onChange={(e) => handleUpdateDispatchPoint(pt.id, 'returnCost', e.target.value)}
-                                        style={{
-                                            width: '100%',
-                                            padding: '5px 8px',
-                                            background: 'var(--color-bg-secondary)',
-                                            border: '1px solid var(--color-border)',
-                                            borderRadius: 5,
-                                            color: 'var(--color-text-primary)',
-                                            fontSize: 12,
-                                        }}
-                                    />
-                                </div>
-
-                                <button
-                                    onClick={() => handleRemoveDispatchPoint(pt.id)}
-                                    disabled={calcDispatchPoints.length <= 1}
-                                    style={{
-                                        padding: '5px 8px',
-                                        background: 'transparent',
-                                        border: '1px solid var(--color-border)',
-                                        borderRadius: 5,
-                                        color: calcDispatchPoints.length <= 1 ? 'var(--color-border)' : 'var(--color-error)',
-                                        cursor: calcDispatchPoints.length <= 1 ? 'not-allowed' : 'pointer',
-                                    }}
-                                    title="Remove Dispatch Point"
-                                >
-                                    <Trash2 size={12} />
-                                </button>
-                            </div>
-                        ))}
-
-                        <div style={{ marginTop: 4 }}>
-                            <button
-                                onClick={handleAddDispatchPoint}
-                                disabled={calcDispatchPoints.length >= 10}
-                                style={{
-                                    padding: '5px 12px',
-                                    background: 'var(--color-bg-elevated)',
-                                    border: '1px solid var(--color-border)',
-                                    borderRadius: 5,
-                                    fontSize: 11,
-                                    fontWeight: 600,
-                                    color: calcDispatchPoints.length >= 10 ? 'var(--color-text-muted)' : 'var(--color-accent)',
-                                    cursor: calcDispatchPoints.length >= 10 ? 'not-allowed' : 'pointer',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: 4,
-                                }}
-                            >
-                                <Plus size={12} />
-                                Add Dispatch Point {calcDispatchPoints.length >= 10 ? '(Max 10 reached)' : ''}
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            {/* ================================================================== */}
-            {/* PART 2: PRODUCTS TABLE (PER-UNIT OUTPUTS)                          */}
-            {/* ================================================================== */}
-            <div style={{
-                background: 'var(--color-bg-secondary)',
-                border: '1px solid var(--color-border)',
-                borderRadius: 10,
-                padding: '14px 18px',
-                marginBottom: 16,
-            }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 12 }}>
-                    <div>
-                        <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--color-text-primary)' }}>
-                            Catalog Costing & Unit Economics
-                        </div>
-                        <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                            Outputs per unit, calculated using the default dispatch mix (or product return override)
+                            </form>
                         </div>
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        {selectedIds.length > 0 && (
-                            <button
-                                onClick={() => setBulkApplyModalOpen(true)}
-                                style={{
-                                    padding: '6px 12px',
-                                    background: 'var(--color-accent)',
-                                    color: '#000',
-                                    border: 'none',
-                                    borderRadius: 6,
-                                    fontSize: 12,
+                    {/* CLEAN PRODUCTS TABLE */}
+                    <div style={{
+                        background: 'var(--color-bg-secondary)',
+                        border: '1px solid var(--color-border)',
+                        borderRadius: 10,
+                        overflowX: 'auto',
+                    }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 12 }}>
+                            <thead>
+                                <tr style={{
+                                    background: 'var(--color-bg-tertiary)',
+                                    borderBottom: '1px solid var(--color-border)',
+                                    fontSize: 10,
                                     fontWeight: 700,
-                                    cursor: 'pointer',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: 6,
-                                }}
-                            >
-                                <Layers size={13} />
-                                Apply Defaults to Selected ({selectedIds.length})
-                            </button>
-                        )}
-
-                        <button
-                            onClick={handleExportCsv}
-                            style={{
-                                padding: '6px 12px',
-                                background: 'var(--color-bg-tertiary)',
-                                color: 'var(--color-text-primary)',
-                                border: '1px solid var(--color-border)',
-                                borderRadius: 6,
-                                fontSize: 12,
-                                fontWeight: 600,
-                                cursor: 'pointer',
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: 6,
-                            }}
-                        >
-                            <Download size={13} />
-                            Export CSV
-                        </button>
-                    </div>
-                </div>
-
-                {/* SEARCH & FILTER CHIPS */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        {[
-                            { id: 'all', label: 'All Products', count: initialData.counts.all },
-                            { id: 'profitable', label: 'Profitable', count: initialData.counts.profitable },
-                            { id: 'loss', label: 'Loss-Making', count: initialData.counts.loss },
-                            { id: 'cost_missing', label: 'Cost Missing', count: initialData.counts.costMissing },
-                            { id: 'price_missing', label: 'Price Missing', count: initialData.counts.priceMissing },
-                        ].map((chip) => (
-                            <button
-                                key={chip.id}
-                                onClick={() => {
-                                    setStatusFilter(chip.id as any);
-                                    updateTableQuery(chip.id as any, searchQuery, sortField, sortOrder, 1);
-                                }}
-                                style={{
-                                    padding: '5px 10px',
-                                    borderRadius: 6,
-                                    fontSize: 11,
-                                    fontWeight: statusFilter === chip.id ? 700 : 500,
-                                    background: statusFilter === chip.id ? 'var(--color-bg-elevated)' : 'transparent',
-                                    color: statusFilter === chip.id ? 'var(--color-accent)' : 'var(--color-text-muted)',
-                                    border: `1px solid ${statusFilter === chip.id ? 'var(--color-accent)' : 'var(--color-border)'}`,
-                                    cursor: 'pointer',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: 5,
-                                }}
-                            >
-                                <span>{chip.label}</span>
-                                <span style={{ fontSize: 10, opacity: 0.8 }}>({chip.count})</span>
-                            </button>
-                        ))}
-                    </div>
-
-                    <form onSubmit={handleSearchSubmit} style={{ display: 'flex', alignItems: 'center', position: 'relative', minWidth: 240 }}>
-                        <Search size={14} color="var(--color-text-muted)" style={{ position: 'absolute', left: 10 }} />
-                        <input
-                            type="text"
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="Search by product name or SKU..."
-                            style={{
-                                width: '100%',
-                                padding: '6px 12px 6px 30px',
-                                background: 'var(--color-bg-tertiary)',
-                                border: '1px solid var(--color-border)',
-                                borderRadius: 6,
-                                color: 'var(--color-text-primary)',
-                                fontSize: 12,
-                            }}
-                        />
-                    </form>
-                </div>
-            </div>
-
-            {/* HIGH-DENSITY PRODUCTS TABLE */}
-            <div style={{
-                background: 'var(--color-bg-secondary)',
-                border: '1px solid var(--color-border)',
-                borderRadius: 8,
-                overflowX: 'auto',
-                boxShadow: '0 4px 15px rgba(0,0,0,0.1)',
-            }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 11 }}>
-                    <thead>
-                        <tr style={{
-                            background: 'var(--color-bg-tertiary)',
-                            borderBottom: '1px solid var(--color-border)',
-                            fontSize: 10,
-                            fontWeight: 700,
-                            color: 'var(--color-text-muted)',
-                            textTransform: 'uppercase',
-                            letterSpacing: '0.5px',
-                        }}>
-                            <th style={{ width: 36, padding: '10px 8px', textAlign: 'center' }}>
-                                <input
-                                    type="checkbox"
-                                    checked={initialData.rows.length > 0 && selectedIds.length === initialData.rows.length}
-                                    onChange={toggleSelectAll}
-                                    style={{ cursor: 'pointer', accentColor: 'var(--color-accent)' }}
-                                />
-                            </th>
-                            <th style={{ width: 34, padding: '10px 6px', textAlign: 'center' }}>SL</th>
-                            <th style={{ width: 90, padding: '10px 6px' }}>ACTION</th>
-                            <th
-                                onClick={() => handleSortClick('name')}
-                                style={{ padding: '10px 8px', minWidth: 200, cursor: 'pointer' }}
-                            >
-                                PRODUCT {sortField === 'name' && (sortOrder === 'asc' ? '▲' : '▼')}
-                            </th>
-                            <th
-                                onClick={() => handleSortClick('sellingPrice')}
-                                style={{ width: 100, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
-                            >
-                                SELLING {sortField === 'sellingPrice' && (sortOrder === 'asc' ? '▲' : '▼')}
-                            </th>
-                            <th
-                                onClick={() => handleSortClick('purchasePrice')}
-                                style={{ width: 100, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
-                            >
-                                PURCHASE {sortField === 'purchasePrice' && (sortOrder === 'asc' ? '▲' : '▼')}
-                            </th>
-                            <th
-                                onClick={() => handleSortClick('returnCost')}
-                                style={{ width: 110, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
-                            >
-                                RETURN COST {sortField === 'returnCost' && (sortOrder === 'asc' ? '▲' : '▼')}
-                            </th>
-                            <th
-                                onClick={() => handleSortClick('revenue')}
-                                style={{ width: 90, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
-                            >
-                                REVENUE {sortField === 'revenue' && (sortOrder === 'asc' ? '▲' : '▼')}
-                            </th>
-                            <th
-                                onClick={() => handleSortClick('grossProfit')}
-                                style={{ width: 90, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
-                            >
-                                GROSS {sortField === 'grossProfit' && (sortOrder === 'asc' ? '▲' : '▼')}
-                            </th>
-                            <th
-                                onClick={() => handleSortClick('ebitda')}
-                                style={{ width: 90, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
-                            >
-                                EBITDA {sortField === 'ebitda' && (sortOrder === 'asc' ? '▲' : '▼')}
-                            </th>
-                            <th
-                                onClick={() => handleSortClick('netProfit')}
-                                style={{ width: 95, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
-                            >
-                                NET PROFIT {sortField === 'netProfit' && (sortOrder === 'asc' ? '▲' : '▼')}
-                            </th>
-                            <th
-                                onClick={() => handleSortClick('marginPercent')}
-                                style={{ width: 85, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
-                            >
-                                MARGIN % {sortField === 'marginPercent' && (sortOrder === 'asc' ? '▲' : '▼')}
-                            </th>
-                            <th style={{ width: 90, padding: '10px 8px', textAlign: 'center' }}>
-                                STATUS
-                            </th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {initialData.rows.length === 0 ? (
-                            <tr>
-                                <td colSpan={13} style={{ padding: '50px 20px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-                                    <Package size={32} color="var(--color-border-hover)" style={{ margin: '0 auto 8px', display: 'block' }} />
-                                    <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--color-text-primary)' }}>No Products Found</div>
-                                    <p style={{ fontSize: 12, margin: '4px 0 0 0' }}>No products match your current search or status filter.</p>
-                                </td>
-                            </tr>
-                        ) : (
-                            initialData.rows.map((row, idx) => {
-                                const isSelected = selectedIds.includes(row.productId);
-                                const isLoss = row.status === 'loss';
-                                const slNumber = (initialData.page - 1) * (initialParams.limit || 25) + (idx + 1);
-
-                                return (
-                                    <tr
-                                        key={row.productId}
-                                        style={{
-                                            borderBottom: '1px solid var(--color-border)',
-                                            background: isSelected ? 'var(--color-accent-glow)' : 'transparent',
-                                            transition: 'background 0.15s ease',
-                                        }}
+                                    color: 'var(--color-text-muted)',
+                                    textTransform: 'uppercase',
+                                    letterSpacing: '0.5px',
+                                }}>
+                                    <th style={{ width: 36, padding: '10px 8px', textAlign: 'center' }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={initialData.rows.length > 0 && selectedIds.length === initialData.rows.length}
+                                            onChange={toggleSelectAll}
+                                            style={{ cursor: 'pointer', accentColor: 'var(--color-accent)' }}
+                                        />
+                                    </th>
+                                    <th
+                                        onClick={() => handleSortClick('name')}
+                                        style={{ padding: '10px 8px', minWidth: 210, cursor: 'pointer' }}
                                     >
-                                        {/* 1. Checkbox */}
-                                        <td style={{ padding: '8px', textAlign: 'center' }}>
-                                            <input
-                                                type="checkbox"
-                                                checked={isSelected}
-                                                onChange={() => toggleSelectOne(row.productId)}
-                                                style={{ cursor: 'pointer', accentColor: 'var(--color-accent)' }}
-                                            />
-                                        </td>
-
-                                        {/* 2. SL */}
-                                        <td style={{ padding: '8px 6px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-                                            {slNumber}
-                                        </td>
-
-                                        {/* 3. Actions */}
-                                        <td style={{ padding: '8px 6px' }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                                                <button
-                                                    onClick={() => handleLoadProductIntoCalculator(row)}
-                                                    title="Load into What-If Calculator"
-                                                    style={{
-                                                        padding: '3px 6px',
-                                                        background: 'var(--color-accent-glow)',
-                                                        color: 'var(--color-accent)',
-                                                        border: '1px solid rgba(201, 169, 110, 0.3)',
-                                                        borderRadius: 4,
-                                                        fontSize: 10,
-                                                        fontWeight: 700,
-                                                        cursor: 'pointer',
-                                                    }}
-                                                >
-                                                    ⚡ Calc
-                                                </button>
-                                                <button
-                                                    onClick={() => handleOpenEditProduct(row)}
-                                                    title="Edit Product Cost & Overrides"
-                                                    style={{
-                                                        padding: '3px 6px',
-                                                        background: 'var(--color-bg-tertiary)',
-                                                        color: 'var(--color-text-secondary)',
-                                                        border: '1px solid var(--color-border)',
-                                                        borderRadius: 4,
-                                                        fontSize: 10,
-                                                        cursor: 'pointer',
-                                                    }}
-                                                >
-                                                    <Edit3 size={11} />
-                                                </button>
-                                            </div>
-                                        </td>
-
-                                        {/* 4. Product Info */}
-                                        <td style={{ padding: '8px' }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                                <div style={{
-                                                    width: 26,
-                                                    height: 26,
-                                                    borderRadius: 4,
-                                                    background: 'var(--color-bg-tertiary)',
-                                                    border: '1px solid var(--color-border)',
-                                                    overflow: 'hidden',
-                                                    flexShrink: 0,
-                                                    display: 'flex',
-                                                    alignItems: 'center',
-                                                    justifyContent: 'center',
-                                                }}>
-                                                    {row.productImage ? (
-                                                        <img src={row.productImage} alt={row.productName} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                                                    ) : (
-                                                        <Package size={12} color="var(--color-text-muted)" />
-                                                    )}
-                                                </div>
-                                                <div style={{ minWidth: 0 }}>
-                                                    <div style={{
-                                                        fontWeight: 600,
-                                                        color: 'var(--color-text-primary)',
-                                                        whiteSpace: 'nowrap',
-                                                        overflow: 'hidden',
-                                                        textOverflow: 'ellipsis',
-                                                        maxWidth: 200,
-                                                    }}>
-                                                        {row.productName}
-                                                    </div>
-                                                    <div style={{ fontSize: 10, color: 'var(--color-text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
-                                                        {row.sku && <span>SKU: {row.sku}</span>}
-                                                        {row.variantsDiffer && (
-                                                            <span style={{
-                                                                color: 'var(--color-warning)',
-                                                                background: 'rgba(245, 158, 11, 0.1)',
-                                                                padding: '1px 4px',
-                                                                borderRadius: 3,
-                                                                fontSize: 9,
-                                                            }}>
-                                                                variants differ
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        </td>
-
-                                        {/* 5. Selling Price */}
-                                        <td style={{ padding: '8px', textAlign: 'right', fontWeight: 600 }}>
-                                            {formatMoney(row.sellingPrice)}
-                                        </td>
-
-                                        {/* 6. Purchase Price */}
-                                        <td style={{ padding: '8px', textAlign: 'right' }}>
-                                            {row.purchasePrice !== null ? (
-                                                formatMoney(row.purchasePrice)
-                                            ) : (
-                                                <span style={{ color: 'var(--color-warning)', fontStyle: 'italic', fontSize: 10 }}>
-                                                    Cost missing
-                                                </span>
-                                            )}
-                                        </td>
-
-                                        {/* 7. Return Cost */}
-                                        <td style={{ padding: '8px', textAlign: 'right' }}>
-                                            <div>{formatMoney(row.blendedReturnCost)}</div>
-                                            {row.hasReturnOverride && (
-                                                <span style={{
-                                                    fontSize: 9,
-                                                    color: 'var(--color-accent)',
-                                                    background: 'var(--color-accent-glow)',
-                                                    padding: '1px 4px',
-                                                    borderRadius: 3,
-                                                }}>
-                                                    Overridden
-                                                </span>
-                                            )}
-                                        </td>
-
-                                        {/* 8. Net Revenue */}
-                                        <td style={{ padding: '8px', textAlign: 'right' }}>
-                                            {formatMoney(row.outputs.revenue)}
-                                        </td>
-
-                                        {/* 9. Gross Profit */}
-                                        <td style={{ padding: '8px', textAlign: 'right' }}>
-                                            {formatMoney(row.outputs.grossProfit)}
-                                        </td>
-
-                                        {/* 10. EBITDA */}
-                                        <td style={{ padding: '8px', textAlign: 'right' }}>
-                                            {formatMoney(row.outputs.ebitda)}
-                                        </td>
-
-                                        {/* 11. Net Profit */}
-                                        <td style={{
-                                            padding: '8px',
-                                            textAlign: 'right',
-                                            fontWeight: 700,
-                                            color: isLoss ? '#ef4444' : (row.outputs.netProfit !== null ? '#22c55e' : 'inherit'),
-                                        }}>
-                                            {row.outputs.netProfit !== null ? (
-                                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-                                                    {isLoss ? '▼' : '▲'} {formatMoney(row.outputs.netProfit)}
-                                                </span>
-                                            ) : '-'}
-                                        </td>
-
-                                        {/* 12. Net Margin % */}
-                                        <td style={{
-                                            padding: '8px',
-                                            textAlign: 'right',
-                                            fontWeight: 600,
-                                            color: isLoss ? '#ef4444' : (row.outputs.netMarginPercent !== null ? '#22c55e' : 'inherit'),
-                                        }}>
-                                            {formatPercent(row.outputs.netMarginPercent)}
-                                        </td>
-
-                                        {/* 13. Status Badge */}
-                                        <td style={{ padding: '8px', textAlign: 'center' }}>
-                                            {row.status === 'profitable' && (
-                                                <span style={{
-                                                    padding: '2px 6px',
-                                                    borderRadius: 4,
-                                                    background: 'rgba(34, 197, 94, 0.12)',
-                                                    color: '#22c55e',
-                                                    border: '1px solid rgba(34, 197, 94, 0.25)',
-                                                    fontSize: 10,
-                                                    fontWeight: 700,
-                                                }}>
-                                                    Profitable
-                                                </span>
-                                            )}
-                                            {row.status === 'loss' && (
-                                                <span style={{
-                                                    padding: '2px 6px',
-                                                    borderRadius: 4,
-                                                    background: 'rgba(239, 68, 68, 0.12)',
-                                                    color: '#ef4444',
-                                                    border: '1px solid rgba(239, 68, 68, 0.25)',
-                                                    fontSize: 10,
-                                                    fontWeight: 700,
-                                                }}>
-                                                    ⚠️ Loss
-                                                </span>
-                                            )}
-                                            {row.status === 'cost_missing' && (
-                                                <span style={{
-                                                    padding: '2px 6px',
-                                                    borderRadius: 4,
-                                                    background: 'rgba(245, 158, 11, 0.12)',
-                                                    color: '#f59e0b',
-                                                    border: '1px solid rgba(245, 158, 11, 0.25)',
-                                                    fontSize: 10,
-                                                    fontWeight: 600,
-                                                }}>
-                                                    Cost Missing
-                                                </span>
-                                            )}
-                                            {row.status === 'price_missing' && (
-                                                <span style={{
-                                                    padding: '2px 6px',
-                                                    borderRadius: 4,
-                                                    background: 'rgba(161, 161, 170, 0.12)',
-                                                    color: '#a1a1aa',
-                                                    border: '1px solid rgba(161, 161, 170, 0.25)',
-                                                    fontSize: 10,
-                                                    fontWeight: 600,
-                                                }}>
-                                                    Price Missing
-                                                </span>
-                                            )}
+                                        PRODUCT {sortField === 'name' && (sortOrder === 'asc' ? '▲' : '▼')}
+                                    </th>
+                                    <th
+                                        onClick={() => handleSortClick('sellingPrice')}
+                                        style={{ width: 95, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
+                                    >
+                                        SELLING {sortField === 'sellingPrice' && (sortOrder === 'asc' ? '▲' : '▼')}
+                                    </th>
+                                    <th
+                                        onClick={() => handleSortClick('purchasePrice')}
+                                        style={{ width: 95, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
+                                    >
+                                        PURCHASE {sortField === 'purchasePrice' && (sortOrder === 'asc' ? '▲' : '▼')}
+                                    </th>
+                                    {showDetailedColumns && (
+                                        <>
+                                            <th
+                                                onClick={() => handleSortClick('returnCost')}
+                                                style={{ width: 105, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
+                                            >
+                                                RETURN COST {sortField === 'returnCost' && (sortOrder === 'asc' ? '▲' : '▼')}
+                                            </th>
+                                            <th
+                                                onClick={() => handleSortClick('revenue')}
+                                                style={{ width: 90, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
+                                            >
+                                                REVENUE {sortField === 'revenue' && (sortOrder === 'asc' ? '▲' : '▼')}
+                                            </th>
+                                            <th
+                                                onClick={() => handleSortClick('grossProfit')}
+                                                style={{ width: 90, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
+                                            >
+                                                GROSS {sortField === 'grossProfit' && (sortOrder === 'asc' ? '▲' : '▼')}
+                                            </th>
+                                            <th
+                                                onClick={() => handleSortClick('ebitda')}
+                                                style={{ width: 90, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
+                                            >
+                                                EBITDA {sortField === 'ebitda' && (sortOrder === 'asc' ? '▲' : '▼')}
+                                            </th>
+                                        </>
+                                    )}
+                                    <th
+                                        onClick={() => handleSortClick('netProfit')}
+                                        style={{ width: 105, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
+                                    >
+                                        NET PROFIT/U {sortField === 'netProfit' && (sortOrder === 'asc' ? '▲' : '▼')}
+                                    </th>
+                                    <th
+                                        onClick={() => handleSortClick('marginPercent')}
+                                        style={{ width: 85, padding: '10px 8px', textAlign: 'right', cursor: 'pointer' }}
+                                    >
+                                        MARGIN % {sortField === 'marginPercent' && (sortOrder === 'asc' ? '▲' : '▼')}
+                                    </th>
+                                    <th style={{ width: 95, padding: '10px 8px', textAlign: 'center' }}>
+                                        STATUS
+                                    </th>
+                                    <th style={{ width: 110, padding: '10px 8px', textAlign: 'right' }}>
+                                        ACTIONS
+                                    </th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {initialData.rows.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={showDetailedColumns ? 12 : 8} style={{ padding: '50px 20px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
+                                            <Package size={32} color="var(--color-border-hover)" style={{ margin: '0 auto 8px', display: 'block' }} />
+                                            <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--color-text-primary)' }}>No Products Found</div>
+                                            <p style={{ fontSize: 12, margin: '4px 0 0 0' }}>No products match your current search or status filter.</p>
                                         </td>
                                     </tr>
-                                );
-                            })
-                        )}
-                    </tbody>
-                </table>
-            </div>
+                                ) : (
+                                    initialData.rows.map((row) => {
+                                        const isSelected = selectedIds.includes(row.productId);
+                                        const isLoss = row.status === 'loss';
 
-            {/* PAGINATION BAR */}
-            <div style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: 12,
-                marginTop: 14,
-                fontSize: 12,
-                color: 'var(--color-text-muted)',
-            }}>
-                <div>
-                    Showing <strong>{initialData.rows.length}</strong> of <strong>{initialData.total}</strong> products
-                </div>
+                                        return (
+                                            <tr
+                                                key={row.productId}
+                                                style={{
+                                                    borderBottom: '1px solid var(--color-border)',
+                                                    background: isSelected ? 'var(--color-accent-glow)' : 'transparent',
+                                                    transition: 'background 0.15s ease',
+                                                }}
+                                            >
+                                                {/* Checkbox */}
+                                                <td style={{ padding: '10px 8px', textAlign: 'center' }}>
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={isSelected}
+                                                        onChange={() => toggleSelectOne(row.productId)}
+                                                        style={{ cursor: 'pointer', accentColor: 'var(--color-accent)' }}
+                                                    />
+                                                </td>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <button
-                        onClick={() => updateTableQuery(statusFilter, searchQuery, sortField, sortOrder, initialData.page - 1)}
-                        disabled={initialData.page <= 1}
-                        style={{
-                            padding: '4px 10px',
-                            background: 'var(--color-bg-secondary)',
-                            border: '1px solid var(--color-border)',
-                            borderRadius: 4,
-                            color: initialData.page <= 1 ? 'var(--color-border)' : 'var(--color-text-primary)',
-                            cursor: initialData.page <= 1 ? 'not-allowed' : 'pointer',
-                        }}
-                    >
-                        Previous
-                    </button>
-                    <span>Page {initialData.page} of {initialData.pages}</span>
-                    <button
-                        onClick={() => updateTableQuery(statusFilter, searchQuery, sortField, sortOrder, initialData.page + 1)}
-                        disabled={initialData.page >= initialData.pages}
-                        style={{
-                            padding: '4px 10px',
-                            background: 'var(--color-bg-secondary)',
-                            border: '1px solid var(--color-border)',
-                            borderRadius: 4,
-                            color: initialData.page >= initialData.pages ? 'var(--color-border)' : 'var(--color-text-primary)',
-                            cursor: initialData.page >= initialData.pages ? 'not-allowed' : 'pointer',
-                        }}
-                    >
-                        Next
-                    </button>
-                </div>
-            </div>
+                                                {/* Product Info */}
+                                                <td style={{ padding: '10px 8px' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                                        <div style={{
+                                                            width: 28,
+                                                            height: 28,
+                                                            borderRadius: 5,
+                                                            background: 'var(--color-bg-tertiary)',
+                                                            border: '1px solid var(--color-border)',
+                                                            overflow: 'hidden',
+                                                            flexShrink: 0,
+                                                            display: 'flex',
+                                                            alignItems: 'center',
+                                                            justifyContent: 'center',
+                                                        }}>
+                                                            {row.productImage ? (
+                                                                <img src={row.productImage} alt={row.productName} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                                            ) : (
+                                                                <Package size={12} color="var(--color-text-muted)" />
+                                                            )}
+                                                        </div>
+                                                        <div style={{ minWidth: 0 }}>
+                                                            <div style={{
+                                                                fontWeight: 600,
+                                                                color: 'var(--color-text-primary)',
+                                                                whiteSpace: 'nowrap',
+                                                                overflow: 'hidden',
+                                                                textOverflow: 'ellipsis',
+                                                                maxWidth: 220,
+                                                            }}>
+                                                                {row.productName}
+                                                            </div>
+                                                            <div style={{ fontSize: 10, color: 'var(--color-text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                                                                {row.sku && <span>SKU: {row.sku}</span>}
+                                                                {row.variantsDiffer && (
+                                                                    <span style={{
+                                                                        color: 'var(--color-warning-text)',
+                                                                        background: 'var(--color-warning-bg)',
+                                                                        padding: '1px 4px',
+                                                                        borderRadius: 3,
+                                                                        fontSize: 9,
+                                                                    }}>
+                                                                        variants differ
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                </td>
+
+                                                {/* Selling Price */}
+                                                <td style={{ padding: '10px 8px', textAlign: 'right', fontWeight: 600 }}>
+                                                    {formatMoney(row.sellingPrice)}
+                                                </td>
+
+                                                {/* Purchase Price */}
+                                                <td style={{ padding: '10px 8px', textAlign: 'right' }}>
+                                                    {row.purchasePrice !== null ? (
+                                                        formatMoney(row.purchasePrice)
+                                                    ) : (
+                                                        <span style={{ color: 'var(--color-warning-text)', fontStyle: 'italic', fontSize: 10 }}>
+                                                            Cost missing
+                                                        </span>
+                                                    )}
+                                                </td>
+
+                                                {showDetailedColumns && (
+                                                    <>
+                                                        <td style={{ padding: '10px 8px', textAlign: 'right' }}>
+                                                            <div>{formatMoney(row.blendedReturnCost)}</div>
+                                                            {row.hasReturnOverride && (
+                                                                <span style={{
+                                                                    fontSize: 9,
+                                                                    color: 'var(--color-text-accent)',
+                                                                    background: 'var(--color-accent-glow)',
+                                                                    padding: '1px 4px',
+                                                                    borderRadius: 3,
+                                                                }}>
+                                                                    Overridden
+                                                                </span>
+                                                            )}
+                                                        </td>
+                                                        <td style={{ padding: '10px 8px', textAlign: 'right' }}>
+                                                            {formatMoney(row.outputs.revenue)}
+                                                        </td>
+                                                        <td style={{ padding: '10px 8px', textAlign: 'right' }}>
+                                                            {formatMoney(row.outputs.grossProfit)}
+                                                        </td>
+                                                        <td style={{ padding: '10px 8px', textAlign: 'right' }}>
+                                                            {formatMoney(row.outputs.ebitda)}
+                                                        </td>
+                                                    </>
+                                                )}
+
+                                                {/* Net Profit / Unit */}
+                                                <td style={{
+                                                    padding: '10px 8px',
+                                                    textAlign: 'right',
+                                                    fontWeight: 700,
+                                                    color: isLoss ? 'var(--color-danger-text)' : (row.outputs.netProfit !== null ? 'var(--color-success-text)' : 'inherit'),
+                                                }}>
+                                                    {row.outputs.netProfit !== null ? (
+                                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                                                            {isLoss ? '▼' : '▲'} {formatMoney(row.outputs.netProfit)}
+                                                        </span>
+                                                    ) : '-'}
+                                                </td>
+
+                                                {/* Net Margin % */}
+                                                <td style={{
+                                                    padding: '10px 8px',
+                                                    textAlign: 'right',
+                                                    fontWeight: 600,
+                                                    color: isLoss ? 'var(--color-danger-text)' : (row.outputs.netMarginPercent !== null ? 'var(--color-success-text)' : 'inherit'),
+                                                }}>
+                                                    {formatPercent(row.outputs.netMarginPercent)}
+                                                </td>
+
+                                                {/* Status Badge */}
+                                                <td style={{ padding: '10px 8px', textAlign: 'center' }}>
+                                                    {row.status === 'profitable' && (
+                                                        <span style={{
+                                                            padding: '2px 7px',
+                                                            borderRadius: 4,
+                                                            background: 'var(--color-success-bg)',
+                                                            color: 'var(--color-success-text)',
+                                                            border: '1px solid rgba(34, 197, 94, 0.25)',
+                                                            fontSize: 10,
+                                                            fontWeight: 700,
+                                                        }}>
+                                                            Profitable
+                                                        </span>
+                                                    )}
+                                                    {row.status === 'loss' && (
+                                                        <span style={{
+                                                            padding: '2px 7px',
+                                                            borderRadius: 4,
+                                                            background: 'var(--color-danger-bg)',
+                                                            color: 'var(--color-danger-text)',
+                                                            border: '1px solid rgba(239, 68, 68, 0.25)',
+                                                            fontSize: 10,
+                                                            fontWeight: 700,
+                                                        }}>
+                                                            Loss
+                                                        </span>
+                                                    )}
+                                                    {row.status === 'cost_missing' && (
+                                                        <span style={{
+                                                            padding: '2px 7px',
+                                                            borderRadius: 4,
+                                                            background: 'var(--color-warning-bg)',
+                                                            color: 'var(--color-warning-text)',
+                                                            border: '1px solid rgba(245, 158, 11, 0.25)',
+                                                            fontSize: 10,
+                                                            fontWeight: 600,
+                                                        }}>
+                                                            Cost Missing
+                                                        </span>
+                                                    )}
+                                                    {row.status === 'price_missing' && (
+                                                        <span style={{
+                                                            padding: '2px 7px',
+                                                            borderRadius: 4,
+                                                            background: 'var(--color-bg-tertiary)',
+                                                            color: 'var(--color-text-muted)',
+                                                            border: '1px solid var(--color-border)',
+                                                            fontSize: 10,
+                                                            fontWeight: 600,
+                                                        }}>
+                                                            Price Missing
+                                                        </span>
+                                                    )}
+                                                </td>
+
+                                                {/* Actions */}
+                                                <td style={{ padding: '10px 8px', textAlign: 'right' }}>
+                                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleLoadProductIntoCalculator(row)}
+                                                            title="Load into Calculator"
+                                                            style={{
+                                                                padding: '4px 8px',
+                                                                background: 'var(--color-accent-glow)',
+                                                                color: 'var(--color-text-accent)',
+                                                                border: '1px solid rgba(201, 169, 110, 0.35)',
+                                                                borderRadius: 5,
+                                                                fontSize: 11,
+                                                                fontWeight: 700,
+                                                                cursor: 'pointer',
+                                                            }}
+                                                        >
+                                                            Calc
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleOpenEditProduct(row)}
+                                                            title="Edit Product Cost & Overrides"
+                                                            style={{
+                                                                padding: '4px 8px',
+                                                                background: 'var(--color-bg-tertiary)',
+                                                                color: 'var(--color-text-secondary)',
+                                                                border: '1px solid var(--color-border)',
+                                                                borderRadius: 5,
+                                                                fontSize: 11,
+                                                                cursor: 'pointer',
+                                                            }}
+                                                        >
+                                                            <Edit3 size={12} />
+                                                        </button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+
+                    {/* PAGINATION BAR */}
+                    <div style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 12,
+                        marginTop: 14,
+                        fontSize: 12,
+                        color: 'var(--color-text-muted)',
+                    }}>
+                        <div>
+                            Showing <strong>{initialData.rows.length}</strong> of <strong>{initialData.total}</strong> products
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <button
+                                type="button"
+                                onClick={() => updateTableQuery(statusFilter, searchQuery, sortField, sortOrder, initialData.page - 1)}
+                                disabled={initialData.page <= 1}
+                                style={{
+                                    padding: '4px 10px',
+                                    background: 'var(--color-bg-secondary)',
+                                    border: '1px solid var(--color-border)',
+                                    borderRadius: 4,
+                                    color: initialData.page <= 1 ? 'var(--color-border)' : 'var(--color-text-primary)',
+                                    cursor: initialData.page <= 1 ? 'not-allowed' : 'pointer',
+                                }}
+                            >
+                                Previous
+                            </button>
+                            <span>Page {initialData.page} of {initialData.pages}</span>
+                            <button
+                                type="button"
+                                onClick={() => updateTableQuery(statusFilter, searchQuery, sortField, sortOrder, initialData.page + 1)}
+                                disabled={initialData.page >= initialData.pages}
+                                style={{
+                                    padding: '4px 10px',
+                                    background: 'var(--color-bg-secondary)',
+                                    border: '1px solid var(--color-border)',
+                                    borderRadius: 4,
+                                    color: initialData.page >= initialData.pages ? 'var(--color-border)' : 'var(--color-text-primary)',
+                                    cursor: initialData.page >= initialData.pages ? 'not-allowed' : 'pointer',
+                                }}
+                            >
+                                Next
+                            </button>
+                        </div>
+                    </div>
+                </>
+            )}
 
             {/* ================================================================== */}
             {/* DRAWER: EDIT PRODUCT COST                                         */}
