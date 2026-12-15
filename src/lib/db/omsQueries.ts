@@ -6,6 +6,7 @@ import { revalidatePath } from 'next/cache';
 import connectToDatabase from '@/lib/mongodb';
 import Order from '@/lib/models/Order';
 import Product from '@/lib/models/Product';
+import Category from '@/lib/models/Category';
 import StockMovement from '@/lib/models/StockMovement';
 import User from '@/lib/models/User';
 import CartItem from '@/lib/models/CartItem';
@@ -4602,6 +4603,8 @@ export interface ProductSummaryItem {
     productId: string;
     productName: string;
     sku: string | null;
+    categoryId?: string | null;
+    categoryName?: string | null;
     sellingPrice: number;
     purchasePrice: number | null;
     packagingCost: number;
@@ -4630,6 +4633,7 @@ export interface GetProductCostRowsResult {
     };
     defaults: CostDefaultsData;
     allProducts: ProductSummaryItem[];
+    categories?: Array<{ id: string; name: string }>;
 }
 
 /**
@@ -4819,6 +4823,7 @@ export async function getProductCostRows(
     })
         .select({
             name: 1,
+            categoryId: 1,
             images: 1,
             sku: 1,
             basePrice: 1,
@@ -4829,8 +4834,25 @@ export async function getProductCostRows(
         .lean();
 
     const productIds = products.map((p) => p._id);
-    const costDocs = await ProductCost.find({ productId: { $in: productIds } }).lean();
+    const [costDocs, categoryDocs] = await Promise.all([
+        ProductCost.find({ productId: { $in: productIds } }).lean(),
+        Category.find({ isActive: { $ne: false } })
+            .sort({ sortOrder: 1, name: 1 })
+            .select({ name: 1 })
+            .lean(),
+    ]);
     const costMap = new Map(costDocs.map((c) => [String(c.productId), c]));
+    const categories = categoryDocs.map((c: any) => ({
+        id: String(c._id),
+        name: String(c.name || '').trim(),
+    })).filter((c) => c.name.length > 0);
+    const categoryNameMap = new Map(categories.map((c) => [c.id, c.name]));
+    const productCategoryMap = new Map(
+        products.map((p: any) => {
+            const catId = p.categoryId ? String(p.categoryId) : null;
+            return [String(p._id), { categoryId: catId, categoryName: catId ? (categoryNameMap.get(catId) || null) : null }];
+        })
+    );
 
     const allRows: ProductCostRow[] = products.map((p: any) => {
         const pc = costMap.get(String(p._id));
@@ -4961,23 +4983,28 @@ export async function getProductCostRows(
     const paginatedRows = sortedRows.slice(skip, skip + limit);
 
     // Summary of all products for top dropdown quick-loader
-    const allProducts: ProductSummaryItem[] = allRows.map((r) => ({
-        productId: r.productId,
-        productName: r.productName,
-        sku: r.sku,
-        sellingPrice: r.sellingPrice,
-        purchasePrice: r.purchasePrice,
-        packagingCost: r.packagingCost,
-        adCost: r.adCost ?? defaults.adCost,
-        extraExpense: r.extraExpense,
-        technicalCost: r.technicalCost,
-        courierCost: r.courierCost,
-        vatPercent: r.vatPercent,
-        taxPercent: r.taxPercent,
-        sellingPriceIncludesVat: r.sellingPriceIncludesVat,
-        returnCostOverride: r.returnCostOverride,
-        hasReturnOverride: r.hasReturnOverride,
-    }));
+    const allProducts: ProductSummaryItem[] = allRows.map((r) => {
+        const catMeta = productCategoryMap.get(r.productId);
+        return {
+            productId: r.productId,
+            productName: r.productName,
+            sku: r.sku,
+            categoryId: catMeta?.categoryId ?? null,
+            categoryName: catMeta?.categoryName ?? null,
+            sellingPrice: r.sellingPrice,
+            purchasePrice: r.purchasePrice,
+            packagingCost: r.packagingCost,
+            adCost: r.adCost ?? defaults.adCost,
+            extraExpense: r.extraExpense,
+            technicalCost: r.technicalCost,
+            courierCost: r.courierCost,
+            vatPercent: r.vatPercent,
+            taxPercent: r.taxPercent,
+            sellingPriceIncludesVat: r.sellingPriceIncludesVat,
+            returnCostOverride: r.returnCostOverride,
+            hasReturnOverride: r.hasReturnOverride,
+        };
+    });
 
     return {
         rows: paginatedRows,
@@ -4987,6 +5014,7 @@ export async function getProductCostRows(
         counts,
         defaults,
         allProducts,
+        categories,
     };
 }
 

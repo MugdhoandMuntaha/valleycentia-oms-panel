@@ -57,6 +57,8 @@ import {
     bulkApplyCostDefaults,
     CostDefaultsData,
 } from '@/lib/db/omsQueries';
+import { NumericInput } from '@/components/admin/NumericInput';
+import { ProfitCalculatorPanel } from './ProfitCalculatorPanel';
 
 interface CostCalculatorClientProps {
     initialData: GetProductCostRowsResult;
@@ -74,91 +76,6 @@ function parseClampedNumber(raw: string, max?: number): number {
     if (!Number.isFinite(parsed) || parsed < 0) return 0;
     if (max !== undefined && parsed > max) return max;
     return parsed;
-}
-
-interface NumericInputProps {
-    value: number;
-    onValueChange: (next: number) => void;
-    max?: number;
-    integer?: boolean;
-    placeholder?: string;
-    title?: string;
-    style?: React.CSSProperties;
-}
-
-function NumericInput({
-    value,
-    onValueChange,
-    max,
-    integer = false,
-    placeholder = '0',
-    title,
-    style,
-}: NumericInputProps) {
-    const [text, setText] = useState<string>(() => (value === 0 ? '' : String(value)));
-    const isFocusedRef = useRef(false);
-
-    useEffect(() => {
-        if (!isFocusedRef.current) {
-            setText(value === 0 ? '' : String(value));
-        }
-    }, [value]);
-
-    const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const raw = e.target.value;
-        const pattern = integer ? /^\d*$/ : /^\d*\.?\d*$/;
-        if (!pattern.test(raw)) return;
-
-        if (raw === '') {
-            setText('');
-            onValueChange(0);
-            return;
-        }
-
-        const numeric = integer ? parseInt(raw, 10) : parseFloat(raw);
-        if (max !== undefined && Number.isFinite(numeric) && numeric > max) {
-            setText(String(max));
-            onValueChange(max);
-            return;
-        }
-
-        setText(raw);
-        if (Number.isFinite(numeric)) {
-            onValueChange(numeric);
-        }
-    };
-
-    const handleFocus = () => {
-        isFocusedRef.current = true;
-    };
-
-    const handleBlur = () => {
-        isFocusedRef.current = false;
-        if (text === '' || text === '.') {
-            setText('');
-            onValueChange(0);
-            return;
-        }
-        const normalized = integer
-            ? Math.max(0, Math.floor(parseClampedNumber(text, max)))
-            : parseClampedNumber(text, max);
-        onValueChange(normalized);
-        setText(normalized === 0 ? '' : String(normalized));
-    };
-
-    return (
-        <input
-            type="text"
-            inputMode={integer ? 'numeric' : 'decimal'}
-            value={text}
-            placeholder={placeholder}
-            title={title}
-            onChange={handleChange}
-            onFocus={handleFocus}
-            onBlur={handleBlur}
-            style={style}
-        />
-    );
 }
 
 function dispatchPointsMatchDefaults(
@@ -241,7 +158,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
     const [selectedDropdownProductId, setSelectedDropdownProductId] = useState<string>('');
 
     // Simplified workspace tabs, progressive disclosure & view mode
-    const [activeTab, setActiveTab] = useState<'calculator' | 'catalog'>(() =>
+    const [activeTab, setActiveTab] = useState<'calculator' | 'profit' | 'catalog'>(() =>
         (initialParams.search && initialParams.search.trim()) ||
         (initialParams.filter && initialParams.filter !== 'all') ||
         (initialParams.page && initialParams.page > 1)
@@ -980,6 +897,27 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                 >
                     <Calculator size={14} />
                     <span>Calculator</span>
+                </button>
+
+                <button
+                    type="button"
+                    onClick={() => setActiveTab('profit')}
+                    style={{
+                        padding: '8px 16px',
+                        borderRadius: 8,
+                        fontSize: 13,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        border: activeTab === 'profit' ? '1px solid var(--color-accent)' : '1px solid var(--color-border)',
+                        background: activeTab === 'profit' ? 'var(--color-accent)' : 'var(--color-bg-secondary)',
+                        color: activeTab === 'profit' ? 'var(--color-accent-contrast)' : 'var(--color-text-secondary)',
+                    }}
+                >
+                    <TrendingUp size={14} />
+                    <span>Profit Calculator</span>
                 </button>
 
                 <button
@@ -1849,7 +1787,19 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
             `}</style>
 
             {/* ================================================================== */}
-            {/* TAB 2: PRODUCT CATALOG (UNIT ECONOMICS & BULK UPDATES)             */}
+            {/* TAB 2: ORDER PROFIT CALCULATOR                                     */}
+            {/* ================================================================== */}
+            {activeTab === 'profit' && (
+                <ProfitCalculatorPanel
+                    products={allProductsList}
+                    categories={initialData.categories || []}
+                    defaults={systemDefaults}
+                    onNotify={showToast}
+                />
+            )}
+
+            {/* ================================================================== */}
+            {/* TAB 3: PRODUCT CATALOG (UNIT ECONOMICS & BULK UPDATES)             */}
             {/* ================================================================== */}
             {activeTab === 'catalog' && (
                 <>

@@ -535,6 +535,7 @@ describe('ValleyCentia OMS - Costing Calculation Engine', () => {
     test('Regression: omsQueries and CostCalculatorClient enforce cost sync, clamping, and drawer completeness', () => {
         const queriesSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/db/omsQueries.ts'), 'utf8');
         const clientSrc = fs.readFileSync(path.join(process.cwd(), 'src/app/admin/cost-calculator/CostCalculatorClient.tsx'), 'utf8');
+        const numericInputSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/admin/NumericInput.tsx'), 'utf8');
 
         // omsQueries checks: costPrice fallback, purchasePrice null sync, clamped page, non-empty bulk fields
         assert.ok(queriesSrc.includes('p.costPrice !== undefined && p.costPrice !== null'));
@@ -557,8 +558,9 @@ describe('ValleyCentia OMS - Costing Calculation Engine', () => {
         assert.ok(clientSrc.includes('showDispatchSection'));
         assert.ok(clientSrc.includes('showBreakdownSection'));
         assert.ok(clientSrc.includes('loadProductById'));
-        assert.ok(clientSrc.includes('function NumericInput'));
-        assert.ok(clientSrc.includes('inputMode='));
+        assert.ok(clientSrc.includes("from '@/components/admin/NumericInput'"));
+        assert.ok(numericInputSrc.includes('function NumericInput'));
+        assert.ok(numericInputSrc.includes('inputMode='));
         assert.ok(clientSrc.includes('calcAdCost'));
         assert.ok(clientSrc.includes('Ad Cost (৳/u)'));
         assert.ok(clientSrc.includes('Return Cost (৳/u'));
