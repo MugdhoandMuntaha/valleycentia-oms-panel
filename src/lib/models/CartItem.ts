@@ -14,7 +14,7 @@ const CartItemSchema = new Schema<ICartItem>(
         userId: { type: String, required: true },
         productId: { type: Schema.Types.ObjectId, ref: 'Product', required: true },
         sizeId: { type: Schema.Types.ObjectId, default: null },
-        quantity: { type: Number, required: true, default: 1, min: 1, max: 10 },
+        quantity: { type: Number, required: true, default: 1, min: 1 },
     },
     { timestamps: { createdAt: 'addedAt', updatedAt: 'updatedAt' } }
 );
