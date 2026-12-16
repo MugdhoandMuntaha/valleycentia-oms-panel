@@ -151,8 +151,9 @@ export function ProfitCalculatorPanel({
 
     const resolvedProductName = useMemo(() => {
         if (selectedProductKey === MANUAL_PRODUCT_KEY) return manualProductName;
-        const found = products.find((p) => p.productId === selectedProductKey);
-        return found ? found.productName : '';
+        const found = products.find((p) => (p.optionKey || p.productId) === selectedProductKey || p.productId === selectedProductKey);
+        if (!found) return '';
+        return found.sizeLabel ? `${found.productName} (${found.sizeLabel})` : found.productName;
     }, [manualProductName, products, selectedProductKey]);
 
     const resolvedCategoryName = useMemo(() => {
@@ -210,7 +211,7 @@ export function ProfitCalculatorPanel({
         if (!key || key === MANUAL_PRODUCT_KEY) {
             return;
         }
-        const prod = products.find((p) => p.productId === key);
+        const prod = products.find((p) => (p.optionKey || p.productId) === key || p.productId === key);
         if (!prod) return;
 
         setCostPricePerUnit(prod.purchasePrice ?? 0);
@@ -353,11 +354,14 @@ export function ProfitCalculatorPanel({
                                 style={inputStyle}
                             >
                                 <option value="">Select existing product...</option>
-                                {products.map((p) => (
-                                    <option key={p.productId} value={p.productId}>
-                                        {p.productName} {p.sku ? `(${p.sku})` : ''} — ৳{p.sellingPrice}
-                                    </option>
-                                ))}
+                                {products.map((p) => {
+                                    const optKey = p.optionKey || p.productId;
+                                    return (
+                                        <option key={optKey} value={optKey}>
+                                            {p.productName}{p.sizeLabel ? ` [${p.sizeLabel}]` : ''} {p.sku ? `(${p.sku})` : ''} — Sell: ৳{p.sellingPrice}{p.purchasePrice !== null ? ` | Cost: ৳${p.purchasePrice}` : ''}
+                                        </option>
+                                    );
+                                })}
                                 <option value={MANUAL_PRODUCT_KEY}>+ Add New Product (Write Manually)</option>
                             </select>
 

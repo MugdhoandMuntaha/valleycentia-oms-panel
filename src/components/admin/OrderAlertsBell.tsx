@@ -4,6 +4,11 @@ import React, { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { Bell, Volume2, VolumeX, ShoppingBag, RefreshCw, CheckCheck, Trash2 } from 'lucide-react';
 import { useSharedOrderEvents } from '@/lib/OrderEventsContext';
+import {
+    ORDER_ALERT_LOOP_COUNT,
+    playOrderAlertTone,
+    stopOrderAlertTone,
+} from '@/lib/orderAlertAudio';
 
 export default function OrderAlertsBell() {
     const {
@@ -46,7 +51,10 @@ export default function OrderAlertsBell() {
             {/* Bell Trigger Button */}
             <button
                 type="button"
-                onClick={() => setOpen(prev => !prev)}
+                onClick={() => {
+                    stopOrderAlertTone();
+                    setOpen(prev => !prev);
+                }}
                 aria-label={`Order alerts (${unreadCount} unread)`}
                 aria-expanded={open}
                 style={{
@@ -143,6 +151,27 @@ export default function OrderAlertsBell() {
                         </div>
 
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if (muted) toggleMute();
+                                    playOrderAlertTone(ORDER_ALERT_LOOP_COUNT);
+                                }}
+                                title="Preview 3x order alert tone"
+                                style={{
+                                    background: 'var(--color-bg-secondary)',
+                                    border: '1px solid var(--color-border)',
+                                    borderRadius: 6,
+                                    color: 'var(--color-text-secondary)',
+                                    fontSize: 10.5,
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                    padding: '2px 7px',
+                                }}
+                            >
+                                Test 3x
+                            </button>
+
                             {/* Sound Mute Toggle */}
                             <button
                                 type="button"

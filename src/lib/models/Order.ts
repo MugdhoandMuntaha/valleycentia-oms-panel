@@ -76,6 +76,8 @@ export interface IFollowUp {
     scheduledAt: Date | null;
     note?: string | null;
     status: 'pending' | 'completed' | 'cancelled';
+    kind?: 'callback' | 'reorder';
+    reorderProducts?: string[];
     completedAt?: Date | null;
     completedBy?: string | null;
     resolution?: string | null;
@@ -129,6 +131,8 @@ export interface IOrder extends Document {
     fraudScore?: number | null;
     fraudMeta?: Record<string, unknown> | null;
     courier?: ICourierDetails | null;
+    dispatchPoint?: string | null;
+    returnCharge?: number | null;
     scheduledFor?: Date | null;
     followUp?: IFollowUp | null;
 
@@ -261,6 +265,8 @@ const OrderSchema = new Schema<IOrder>(
             collectedAmount: { type: Number, default: null },
             courierCharge: { type: Number, default: null },
         },
+        dispatchPoint: { type: String, default: null },
+        returnCharge: { type: Number, default: null, min: 0 },
         scheduledFor: { type: Date, default: null },
         followUp: {
             scheduledAt: { type: Date, default: null },
@@ -270,6 +276,12 @@ const OrderSchema = new Schema<IOrder>(
                 enum: ['pending', 'completed', 'cancelled'],
                 default: 'pending',
             },
+            kind: {
+                type: String,
+                enum: ['callback', 'reorder'],
+                default: 'callback',
+            },
+            reorderProducts: { type: [String], default: [] },
             completedAt: { type: Date, default: null },
             completedBy: { type: String, default: null },
             resolution: { type: String, default: null },

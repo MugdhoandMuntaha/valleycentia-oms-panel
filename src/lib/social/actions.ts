@@ -49,7 +49,7 @@ export async function getSocialOrdersDashboardAction(filters?: {
     status?: string;
     search?: string;
 }): Promise<SocialOrdersDashboardData> {
-    await verifyAdminSession();
+    await verifyAdminSession('oms:social_orders');
     await connectToDatabase();
 
     const cleanFilters = sanitizeNoSql(filters || {});
@@ -116,7 +116,7 @@ export async function approveSocialConversationAction(
     conversationId: string,
     overrides?: SocialOrderOverrides
 ): Promise<{ success: boolean; orderId?: string; orderNumber?: string; error?: string }> {
-    const admin = await verifyAdminSession();
+    const admin = await verifyAdminSession('oms:social_orders');
     return createOrderFromSocialConversation(
         conversationId,
         { userId: admin.userId, name: admin.name, autoCreated: false },
@@ -127,7 +127,7 @@ export async function approveSocialConversationAction(
 export async function reExtractSocialConversationAction(
     conversationId: string
 ): Promise<{ success: boolean; conversation?: SocialConversationDto; error?: string }> {
-    await verifyAdminSession();
+    await verifyAdminSession('oms:social_orders');
     await connectToDatabase();
 
     if (!mongoose.Types.ObjectId.isValid(conversationId)) {
@@ -178,7 +178,7 @@ export async function reExtractSocialConversationAction(
 export async function dismissSocialConversationAction(
     conversationId: string
 ): Promise<{ success: boolean; error?: string }> {
-    await verifyAdminSession();
+    await verifyAdminSession('oms:social_orders');
     await connectToDatabase();
 
     if (!mongoose.Types.ObjectId.isValid(conversationId)) {
@@ -213,7 +213,7 @@ export async function simulateSocialChatAction(rawInput: {
     conversationId?: string;
     error?: string;
 }> {
-    await verifyAdminSession();
+    await verifyAdminSession('oms:social_orders');
     const input = sanitizeNoSql(rawInput);
 
     if (!['instagram', 'messenger', 'whatsapp'].includes(input.channel)) {
@@ -262,7 +262,7 @@ export async function syncMetaInboxAction(): Promise<{
     syncedChannels: SocialChannel[];
     errors: string[];
 }> {
-    await verifyAdminSession();
+    await verifyAdminSession('oms:social_orders');
 
     const syncRes = await fetchMetaInboxMessages();
     if (syncRes.syncedChannels.length === 0 && syncRes.errors.length === 0) {

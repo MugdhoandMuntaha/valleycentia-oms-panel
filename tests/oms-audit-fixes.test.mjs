@@ -59,7 +59,7 @@ describe('OMS Audit Security & Logic Regression Suite', () => {
         const queriesSource = readRel('src/lib/db/omsQueries.ts');
         assert.doesNotMatch(queriesSource, /changedBy\.startsWith\('system:'\)/);
         assert.doesNotMatch(queriesSource, /changedBy\.startsWith\('cron:'\)/);
-        assert.match(queriesSource, /export async function updateOrderStatus\([\s\S]*?\{[\s\S]*?verifyAdminAuth\(\)/);
+        assert.match(queriesSource, /export async function updateOrderStatus\([\s\S]*?\{[\s\S]*?verifyAdminAuth\(/);
         assert.match(queriesSource, /booking_in_progress/);
         assert.match(queriesSource, /escapeRegex/);
 

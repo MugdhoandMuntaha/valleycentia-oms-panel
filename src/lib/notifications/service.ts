@@ -96,28 +96,28 @@ export const DEFAULT_TEMPLATES = [
         channel: 'sms' as const,
         locale: 'bn' as const,
         body: 'প্রিয় {name}, আপনার অর্ডার #{orderNumber} বাতিল করা হয়েছে। প্রয়োজনে আমাদের সাথে যোগাযোগ করুন।',
-        enabled: false,
+        enabled: true,
     },
     {
         key: 'cancelled',
         channel: 'sms' as const,
         locale: 'en' as const,
         body: 'Dear {name}, your order #{orderNumber} has been cancelled. If this was a mistake, please contact us.',
-        enabled: false,
+        enabled: true,
     },
     {
         key: 'cancelled',
         channel: 'whatsapp' as const,
         locale: 'bn' as const,
         body: 'প্রিয় {name}, আপনার অর্ডার #{orderNumber} বাতিল হয়েছে। পুনরায় অর্ডার করতে আমাদের পেজে ভিজিট করুন।',
-        enabled: false,
+        enabled: true,
     },
     {
         key: 'cancelled',
         channel: 'whatsapp' as const,
         locale: 'en' as const,
         body: 'Dear {name}, your order #{orderNumber} was cancelled. Contact us if you need any assistance.',
-        enabled: false,
+        enabled: true,
     },
 ];
 

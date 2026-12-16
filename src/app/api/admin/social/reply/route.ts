@@ -19,7 +19,7 @@ const ALLOWED_MIME_TYPES = new Set([
 ]);
 
 export async function POST(req: NextRequest) {
-    const admin = await getAuthorizedAdminOrNull();
+    const admin = await getAuthorizedAdminOrNull('oms:social_orders');
     if (!admin) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }

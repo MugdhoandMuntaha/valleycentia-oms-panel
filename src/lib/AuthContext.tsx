@@ -4,7 +4,7 @@ import React, { createContext, useContext, useState, useCallback, useMemo } from
 import { useSession, signIn as nextAuthSignIn, signOut as nextAuthSignOut } from 'next-auth/react';
 
 /* ===== Types ===== */
-export type UserRole = 'customer' | 'admin' | 'superadmin' | 'suspended';
+export type UserRole = 'customer' | 'staff' | 'admin' | 'superadmin' | 'suspended';
 
 export interface UserProfile {
     full_name: string | null;
@@ -23,6 +23,9 @@ interface SessionUser {
     name?: string | null;
     image?: string | null;
     role: UserRole;
+    permissions: string[];
+    username: string | null;
+    post: string | null;
     fullName: string | null;
     displayName: string | null;
     avatarUrl: string | null;
@@ -32,6 +35,8 @@ interface SessionUser {
 interface AuthContextType {
     user: SessionUser | null;
     role: UserRole;
+    permissions: string[];
+    post: string | null;
     profile: UserProfile | null;
     loading: boolean;
     signIn: (email: string, password: string) => Promise<{ error: { message: string } | null }>;
@@ -60,6 +65,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             name: (u.name as string) || null,
             image: (u.image as string) || null,
             role: ((u.role as UserRole) || 'customer'),
+            permissions: Array.isArray(u.permissions) ? (u.permissions as string[]) : [],
+            username: (u.username as string) || null,
+            post: (u.post as string) || null,
             fullName: (u.fullName as string) || null,
             displayName: (u.displayName as string) || null,
             avatarUrl: (u.avatarUrl as string) || (u.image as string) || null,
@@ -68,6 +76,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }, [session]);
 
     const role: UserRole = user?.role || 'customer';
+    const permissions: string[] = useMemo(() => user?.permissions || [], [user]);
+    const post: string | null = user?.post || null;
 
     const profile: UserProfile | null = useMemo(() => {
         if (!user) return null;
@@ -182,7 +192,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     return (
         <AuthContext.Provider value={{
-            user, role, profile, loading,
+            user, role, permissions, post, profile, loading,
             signIn, signUp, signInWithGoogle, signOut: signOutFn,
             updateProfile, refreshProfile,
         }}>

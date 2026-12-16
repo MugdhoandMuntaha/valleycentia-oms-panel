@@ -20,11 +20,20 @@ import {
     Calculator,
     Settings,
     MessageSquareText,
+    ShieldAlert,
+    UserCog,
 } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
 import OrderAlertsBell from '@/components/admin/OrderAlertsBell';
 import { OrderEventsProvider } from '@/lib/OrderEventsContext';
 import { ThemeToggle } from '@/components/admin/ThemeToggle';
+import {
+    canAccessOmsRoute,
+    getFirstPermittedOmsRoute,
+    hasAdminPanelAccess,
+    hasMainOmsAccess,
+    hasStaffOmsAccess,
+} from '@/lib/staffPermissions';
 
 const navItems = [
     { label: 'Dashboard', href: '/admin', icon: LayoutDashboard },
@@ -43,25 +52,47 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     const pathname = usePathname();
     const router = useRouter();
     const [sidebarOpen, setSidebarOpen] = React.useState(false);
-    const { user, role, loading, signOut } = useAuth();
+    const { user, role, permissions, post, loading, signOut } = useAuth();
     const [checking, setChecking] = useState(true);
-    const loginRedirectUrl = `/auth?redirect=${encodeURIComponent(pathname || '/admin')}`;
+    const currentPath = pathname || '/admin';
+    const loginRedirectUrl = `/auth?redirect=${encodeURIComponent(currentPath)}`;
+
+    const isFullAdmin = (role as string) === 'admin' || (role as string) === 'superadmin';
+    const isAuthorizedStaff = (role as string) === 'staff' && hasMainOmsAccess(permissions);
+    const canSeeAdminPanel = isFullAdmin || hasAdminPanelAccess(permissions);
+    const canSeeStaffOms = isFullAdmin || hasStaffOmsAccess(permissions);
+    const visibleNavItems = isFullAdmin
+        ? navItems
+        : navItems.filter((item) => canAccessOmsRoute(permissions, item.href));
+    const isRoutePermitted = isFullAdmin || canAccessOmsRoute(permissions, currentPath);
+    const firstPermittedRoute = isFullAdmin ? '/admin' : getFirstPermittedOmsRoute(permissions);
 
     useEffect(() => {
         if (!loading) {
             if (!user) {
                 window.location.href = loginRedirectUrl;
-            } else if ((role as string) !== 'admin' && (role as string) !== 'superadmin') {
-                const storeBase = process.env.NEXT_PUBLIC_BASE_URL || (process.env.NODE_ENV === 'development' ? 'http://localhost:3000' : 'https://valleycentia.vercel.app');
-                window.location.href = storeBase + '/?error=unauthorized';
-            } else {
-                setChecking(false);
+                return;
+            } else if (!isFullAdmin && !isAuthorizedStaff) {
+                void signOut().finally(() => {
+                    window.location.href = '/auth?error=access_revoked';
+                });
+                return;
+            } else if (checking) {
+                const okTimer = window.setTimeout(() => setChecking(false), 0);
+                return () => window.clearTimeout(okTimer);
             }
         }
-    }, [user, role, loading, router, loginRedirectUrl]);
+    }, [user, isFullAdmin, isAuthorizedStaff, loading, checking, router, loginRedirectUrl, signOut]);
+
+    useEffect(() => {
+        if (!loading && !checking && user && !isFullAdmin && !isRoutePermitted && currentPath === '/admin' && firstPermittedRoute && firstPermittedRoute !== '/admin') {
+            router.replace(firstPermittedRoute);
+        }
+    }, [loading, checking, user, isFullAdmin, isRoutePermitted, currentPath, firstPermittedRoute, router]);
 
     const storeUrl = process.env.NEXT_PUBLIC_BASE_URL || (process.env.NODE_ENV === 'development' ? 'http://localhost:3000' : 'https://valleycentia.vercel.app');
     const adminUrl = process.env.NEXT_PUBLIC_ADMIN_URL || (process.env.NODE_ENV === 'development' ? 'http://localhost:3001/admin' : 'https://admin-valleycentia.vercel.app/admin');
+    const staffOmsUrl = process.env.NEXT_PUBLIC_STAFF_OMS_URL || (process.env.NODE_ENV === 'development' ? 'http://localhost:3003/staff' : 'https://staff-oms-valleycentia.vercel.app/staff');
 
     const handleSignOut = async () => {
         await signOut();
@@ -187,7 +218,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
                 {/* Nav Items */}
                 <nav style={{ padding: '16px 12px', flex: 1, overflowY: 'auto' }}>
-                    {navItems.map((item) => {
+                    {visibleNavItems.map((item) => {
                         const isActive = item.href === '/admin'
                             ? pathname === '/admin'
                             : item.href === '/admin/orders'
@@ -275,24 +306,26 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                     </div>
 
                     {/* Admin Panel */}
-                    <a
-                        href={adminUrl}
-                        style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 8,
-                            padding: '10px 14px',
-                            borderRadius: 'var(--radius-md)',
-                            fontSize: 13,
-                            color: 'var(--color-accent)',
-                            textDecoration: 'none',
-                            transition: 'color var(--transition-fast)',
-                            marginBottom: 4,
-                        }}
-                    >
-                        <Settings size={16} />
-                        Admin Panel
-                    </a>
+                    {canSeeAdminPanel && (
+                        <a
+                            href={adminUrl}
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 8,
+                                padding: '10px 14px',
+                                borderRadius: 'var(--radius-md)',
+                                fontSize: 13,
+                                color: 'var(--color-accent)',
+                                textDecoration: 'none',
+                                transition: 'color var(--transition-fast)',
+                                marginBottom: 4,
+                            }}
+                        >
+                            <Settings size={16} />
+                            Admin Panel
+                        </a>
+                    )}
 
                     {/* Back to Store */}
                     <a
@@ -398,23 +431,42 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                             letterSpacing: 1,
                         }}>
                             <Shield size={12} />
-                            OMS
+                            {isFullAdmin ? 'OMS' : post || 'Staff'}
                         </span>
-                        <a
-                            href={adminUrl}
-                            style={{
-                                fontSize: 13,
-                                color: 'var(--color-accent)',
-                                textDecoration: 'none',
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: 6,
-                                marginRight: 6,
-                            }}
-                        >
-                            <Settings size={14} />
-                            Admin
-                        </a>
+                        {canSeeStaffOms && (
+                            <a
+                                href={staffOmsUrl}
+                                style={{
+                                    fontSize: 13,
+                                    color: 'var(--color-info-text, #60a5fa)',
+                                    textDecoration: 'none',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                    marginRight: 6,
+                                }}
+                            >
+                                <UserCog size={14} />
+                                Staff OMS
+                            </a>
+                        )}
+                        {canSeeAdminPanel && (
+                            <a
+                                href={adminUrl}
+                                style={{
+                                    fontSize: 13,
+                                    color: 'var(--color-accent)',
+                                    textDecoration: 'none',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                    marginRight: 6,
+                                }}
+                            >
+                                <Settings size={14} />
+                                Admin
+                            </a>
+                        )}
                         <a
                             href={storeUrl}
                             style={{
@@ -434,7 +486,58 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
                 {/* Page Content */}
                 <main style={{ flex: 1, padding: 24 }}>
-                    {children}
+                    {isRoutePermitted ? (
+                        children
+                    ) : (
+                        <div style={{
+                            maxWidth: 520,
+                            margin: '60px auto',
+                            background: 'var(--color-bg-secondary)',
+                            border: '1px solid var(--color-border)',
+                            borderRadius: 'var(--radius-lg)',
+                            padding: 32,
+                            textAlign: 'center',
+                        }}>
+                            <div style={{
+                                width: 52,
+                                height: 52,
+                                borderRadius: '50%',
+                                background: 'var(--color-danger-bg)',
+                                color: 'var(--color-danger-text)',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                marginBottom: 14,
+                            }}>
+                                <ShieldAlert size={24} />
+                            </div>
+                            <h2 style={{ fontSize: 20, fontWeight: 800, color: 'var(--color-text-primary)', margin: '0 0 8px' }}>
+                                Access Restricted
+                            </h2>
+                            <p style={{ fontSize: 13.5, color: 'var(--color-text-muted)', marginBottom: 20 }}>
+                                Your current employee authorization does not include access to <strong>{currentPath}</strong>.
+                            </p>
+                            {firstPermittedRoute && (
+                                <Link
+                                    href={firstPermittedRoute}
+                                    style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 8,
+                                        padding: '10px 18px',
+                                        borderRadius: 'var(--radius-md)',
+                                        background: 'var(--gradient-accent)',
+                                        color: '#0a0a0b',
+                                        fontWeight: 700,
+                                        fontSize: 13,
+                                        textDecoration: 'none',
+                                    }}
+                                >
+                                    Go to Permitted Section
+                                </Link>
+                            )}
+                        </div>
+                    )}
                 </main>
             </div>
 

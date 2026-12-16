@@ -1,5 +1,8 @@
 export interface ProfitProductOption {
+    optionKey?: string;
     productId: string;
+    sizeId?: string | null;
+    sizeLabel?: string | null;
     productName: string;
     sku: string | null;
     categoryId?: string | null;

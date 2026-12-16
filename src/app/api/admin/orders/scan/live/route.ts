@@ -18,7 +18,7 @@ function getDhakaStartOfDay(): Date {
 }
 
 export async function GET(req: NextRequest) {
-    const admin = await getAuthorizedAdminOrNull();
+    const admin = await getAuthorizedAdminOrNull('oms:parcel_scan');
     if (!admin) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }

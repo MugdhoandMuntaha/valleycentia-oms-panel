@@ -301,7 +301,7 @@ test('Social AI Multilingual Extraction & Auto-Create Gates', async t => {
         assert.ok(metaSrc.includes('verifyMetaSignature'));
         assert.ok(metaSrc.includes('verifyMetaVerifyToken'));
         assert.ok(twilioSrc.includes('verifyTwilioSignature'));
-        assert.ok(actionsSrc.includes('verifyAdminSession()'));
+        assert.ok(actionsSrc.includes("verifyAdminSession('oms:social_orders')"));
         assert.ok(layoutSrc.includes('/admin/social-orders'));
     });
 });

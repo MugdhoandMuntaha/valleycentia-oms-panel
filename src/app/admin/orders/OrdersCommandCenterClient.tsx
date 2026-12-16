@@ -1643,6 +1643,7 @@ export default function OrdersCommandCenterClient({
                             <option value="overdue">🔴 Overdue Callbacks ({followUpSummary.overdue})</option>
                             <option value="today">⏰ Due Today ({followUpSummary.dueToday})</option>
                             <option value="upcoming">📅 Upcoming Callbacks</option>
+                            <option value="reorder">🔁 Refill / Reorder Reminders</option>
                             <option value="unassigned_on_hold">⏸️ On Hold Without Callback ({followUpSummary.onHoldWithoutCallback})</option>
                         </select>
                     </div>
@@ -2306,10 +2307,13 @@ export default function OrdersCommandCenterClient({
                                                             cursor: 'pointer', textAlign: 'left',
                                                             marginTop: 2,
                                                         }}
-                                                        title={`Overdue Callback (${formatOverdueMinutes(order.follow_up.overdue_minutes)}):\n${order.follow_up.note || 'No note'}\nClick to resolve or reschedule`}
+                                                        title={`${order.follow_up.kind === 'reorder' ? 'Refill / Reorder Due' : 'Overdue Callback'} (${formatOverdueMinutes(order.follow_up.overdue_minutes)}):\n${order.follow_up.note || 'No note'}\nClick to resolve or reschedule`}
                                                     >
                                                         <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#ef4444', flexShrink: 0 }} />
-                                                        <span>Overdue {formatOverdueMinutes(order.follow_up.overdue_minutes)}</span>
+                                                        <span>
+                                                            {order.follow_up.kind === 'reorder' ? 'Refill Due · ' : 'Overdue '}
+                                                            {formatOverdueMinutes(order.follow_up.overdue_minutes)}
+                                                        </span>
                                                     </button>
                                                 ) : order.follow_up?.status === 'pending' && order.follow_up.scheduled_at ? (
                                                     <button
@@ -2318,15 +2322,19 @@ export default function OrdersCommandCenterClient({
                                                             display: 'inline-flex', alignItems: 'center', gap: 4,
                                                             padding: '2px 8px', borderRadius: 'var(--radius-sm)',
                                                             fontSize: 10, fontWeight: 700,
-                                                            background: 'rgba(6, 182, 212, 0.14)', color: '#06b6d4',
-                                                            border: '1px solid rgba(6, 182, 212, 0.3)',
+                                                            background: order.follow_up.kind === 'reorder' ? 'rgba(168, 85, 247, 0.14)' : 'rgba(6, 182, 212, 0.14)',
+                                                            color: order.follow_up.kind === 'reorder' ? '#a855f7' : '#06b6d4',
+                                                            border: `1px solid ${order.follow_up.kind === 'reorder' ? 'rgba(168, 85, 247, 0.35)' : 'rgba(6, 182, 212, 0.3)'}`,
                                                             cursor: 'pointer', textAlign: 'left',
                                                             marginTop: 2,
                                                         }}
-                                                        title={`Scheduled Callback (${formatScheduledTime(order.follow_up.scheduled_at)}):\n${order.follow_up.note || 'No note'}\nClick to manage`}
+                                                        title={`${order.follow_up.kind === 'reorder' ? 'Reorder Reminder' : 'Scheduled Callback'} (${formatScheduledTime(order.follow_up.scheduled_at)}):\n${order.follow_up.note || 'No note'}\nClick to manage`}
                                                     >
                                                         <CalendarClock size={11} style={{ flexShrink: 0 }} />
-                                                        <span>{formatScheduledTime(order.follow_up.scheduled_at)}</span>
+                                                        <span>
+                                                            {order.follow_up.kind === 'reorder' ? 'Refill · ' : ''}
+                                                            {formatScheduledTime(order.follow_up.scheduled_at)}
+                                                        </span>
                                                     </button>
                                                 ) : (order.status === 'on_hold' || order.status === 'scheduled') ? (
                                                     <button
@@ -3469,18 +3477,51 @@ export default function OrdersCommandCenterClient({
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
                                     <span style={{
                                         fontSize: 11, fontWeight: 800, textTransform: 'uppercase',
-                                        color: callbackOrder.follow_up.is_overdue ? '#ef4444' : '#06b6d4'
+                                        color: callbackOrder.follow_up.is_overdue ? '#ef4444' : callbackOrder.follow_up.kind === 'reorder' ? '#a855f7' : '#06b6d4'
                                     }}>
-                                        {callbackOrder.follow_up.is_overdue ? `OVERDUE BY ${formatOverdueMinutes(callbackOrder.follow_up.overdue_minutes)}` : 'ACTIVE SCHEDULED CALLBACK'}
+                                        {callbackOrder.follow_up.kind === 'reorder'
+                                            ? (callbackOrder.follow_up.is_overdue
+                                                ? `REFILL DUE — OVERDUE BY ${formatOverdueMinutes(callbackOrder.follow_up.overdue_minutes)}`
+                                                : 'PRODUCT REORDER REMINDER')
+                                            : (callbackOrder.follow_up.is_overdue
+                                                ? `OVERDUE BY ${formatOverdueMinutes(callbackOrder.follow_up.overdue_minutes)}`
+                                                : 'ACTIVE SCHEDULED CALLBACK')}
                                     </span>
                                     <span style={{ fontSize: 11, color: 'var(--color-text-secondary)', fontWeight: 600 }}>
                                         {formatScheduledTime(callbackOrder.follow_up.scheduled_at)}
                                     </span>
                                 </div>
+                                {callbackOrder.follow_up.kind === 'reorder' && (callbackOrder.follow_up.reorder_products?.length || 0) > 0 && (
+                                    <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--color-text-primary)', marginBottom: 4 }}>
+                                        Finishing item(s): {callbackOrder.follow_up.reorder_products!.join(', ')}
+                                    </div>
+                                )}
                                 {callbackOrder.follow_up.note && (
                                     <p style={{ margin: 0, fontSize: 12, color: 'var(--color-text-primary)', fontStyle: 'italic' }}>
                                         &ldquo;{callbackOrder.follow_up.note}&rdquo;
                                     </p>
+                                )}
+                                {callbackOrder.follow_up.kind === 'reorder' && (
+                                    <div style={{ marginTop: 8 }}>
+                                        <Link
+                                            href="/admin/orders/new"
+                                            style={{
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: 5,
+                                                padding: '5px 10px',
+                                                borderRadius: 6,
+                                                background: 'var(--color-accent-glow)',
+                                                border: '1px solid var(--color-accent)',
+                                                color: 'var(--color-accent)',
+                                                fontSize: 11.5,
+                                                fontWeight: 700,
+                                                textDecoration: 'none',
+                                            }}
+                                        >
+                                            + Create Reorder
+                                        </Link>
+                                    </div>
                                 )}
                             </div>
                         )}

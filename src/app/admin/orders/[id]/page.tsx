@@ -13,16 +13,24 @@ import {
     updateOrderTracking, AdminOrderDetail, getCourierEventsForOrder,
     bookCourier, syncCourierStatus, AdminCourierEventItem,
     getOrderNotificationLogs, resendOrderNotification, NotificationLogDto,
-    recordOrderActivity
+    recordOrderActivity, getOrderCatalogProductsForEdit, updateAdminOrderItems
 } from '@/lib/db/omsQueries';
+import { useAuth } from '@/lib/AuthContext';
 import type { StatusUndoDescriptor } from '@/lib/constants/statusUndo';
 import { StatusUndoToast } from '@/components/admin/StatusUndoToast';
 import OmsOrderInvoice from '@/components/admin/OmsOrderInvoice';
+import OrderItemsEditorCard from '@/components/admin/OrderItemsEditorCard';
 import { VALID_ORDER_TRANSITIONS } from '@/lib/constants/orderTransitions';
 
 export default function AdminOrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
     const { id } = use(params);
     const router = useRouter();
+    const { role, permissions } = useAuth();
+    const canEditItems =
+        role === 'admin' ||
+        role === 'superadmin' ||
+        permissions.includes('oms:all_orders') ||
+        permissions.includes('orders:edit_items');
     const [order, setOrder] = useState<AdminOrderDetail | null>(null);
     const [loading, setLoading] = useState(true);
     const [updatingStatus, setUpdatingStatus] = useState(false);
@@ -552,8 +560,16 @@ export default function AdminOrderDetailPage({ params }: { params: Promise<{ id:
             {/* Layout Grid */}
             <div className="order-detail-layout-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 320px', gap: 24, alignItems: 'start' }}>
                 
-                {/* Left Area (Embedded Order Invoice + Additional Info) */}
+                {/* Left Area (Edit Order Items + Embedded Order Invoice + Additional Info) */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+                    {canEditItems && (
+                        <OrderItemsEditorCard
+                            order={order}
+                            loadCatalog={getOrderCatalogProductsForEdit}
+                            onSaveItems={updateAdminOrderItems}
+                            onSaved={loadOrder}
+                        />
+                    )}
                     <OmsOrderInvoice order={order} mode="embedded" />
 
                     {/* Order Notes / Extra Details */}

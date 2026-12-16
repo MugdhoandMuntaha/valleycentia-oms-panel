@@ -23,7 +23,7 @@ const ACTIVE_SYNC_STATUSES = new Set([
 ]);
 
 export async function GET(req: NextRequest) {
-    const admin = await getAuthorizedAdminOrNull();
+    const admin = await getAuthorizedAdminOrNull('oms:couriers');
     if (!admin) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }

@@ -18,8 +18,10 @@ const ProductSizeSchema = new Schema(
         label: { type: String, required: true },
         mlValue: { type: String, default: null },
         price: { type: Number, required: true, min: 0 },
+        costPrice: { type: Number, default: null, min: 0 },
         skuSuffix: { type: String, default: null },
         stockQuantity: { type: Number, default: 0, min: 0 },
+        estimatedFinishDays: { type: Number, default: null, min: 1 },
         isDefault: { type: Boolean, default: false },
         isActive: { type: Boolean, default: true },
         sortOrder: { type: Number, default: 0 },
@@ -75,8 +77,10 @@ export interface IProductSize {
     label: string;
     mlValue: string | null;
     price: number;
+    costPrice?: number | null;
     skuSuffix: string | null;
     stockQuantity: number;
+    estimatedFinishDays?: number | null;
     isDefault: boolean;
     isActive: boolean;
     sortOrder: number;
@@ -129,6 +133,8 @@ export interface IProduct extends Document {
     inStock: boolean;
     stockQuantity: number;
     lowStockThreshold: number;
+    estimatedFinishDays?: number | null;
+    reorderRemindEarlyDays?: number;
     ratingAvg: number;
     reviewCount: number;
     metaTitle: string | null;
@@ -169,6 +175,8 @@ const ProductSchema = new Schema<IProduct>(
         inStock: { type: Boolean, default: true },
         stockQuantity: { type: Number, default: 0, min: 0 },
         lowStockThreshold: { type: Number, default: 5 },
+        estimatedFinishDays: { type: Number, default: null, min: 1 },
+        reorderRemindEarlyDays: { type: Number, default: 0, min: 0 },
         ratingAvg: { type: Number, default: 0 },
         reviewCount: { type: Number, default: 0 },
         metaTitle: { type: String, default: null },

@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { motion } from 'framer-motion';
 import { Mail, Lock, Eye, EyeOff, ArrowLeft, Loader2 } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
+import { hasMainOmsAccess } from '@/lib/staffPermissions';
 
 export default function AuthPage() {
     return (
@@ -24,18 +25,22 @@ function AuthPageContent() {
     const [showPassword, setShowPassword] = useState(false);
     const [error, setError] = useState('');
     const [submitting, setSubmitting] = useState(false);
-    const { user, role, signIn, signInWithGoogle } = useAuth();
+    const { user, role, permissions, signIn, signInWithGoogle } = useAuth();
     const router = useRouter();
     const searchParams = useSearchParams();
     const rawRedirect = searchParams.get('redirect') || '/admin';
     const redirectTo = rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : '/admin';
+    const revokedNotice =
+        searchParams.get('error') === 'access_revoked'
+            ? 'Your Main OMS access was revoked or not granted. Contact your administrator.'
+            : '';
 
-    // Redirect if already logged in with admin privileges
+    // Redirect if already logged in with admin or authorized staff privileges
     useEffect(() => {
-        if (user && (role === 'admin' || role === 'superadmin')) {
+        if (user && (role === 'admin' || role === 'superadmin' || (role === 'staff' && hasMainOmsAccess(permissions)))) {
             router.push(redirectTo);
         }
-    }, [user, role, router, redirectTo]);
+    }, [user, role, permissions, router, redirectTo]);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -133,7 +138,7 @@ function AuthPageContent() {
                     {/* Email */}
                     <div>
                         <label style={{ fontSize: '13px', fontWeight: 600, color: '#555', marginBottom: '6px', display: 'block' }}>
-                            Email Address
+                            Username or Email
                         </label>
                         <div style={{
                             display: 'flex', alignItems: 'center', gap: '10px',
@@ -142,10 +147,11 @@ function AuthPageContent() {
                         }}>
                             <Mail size={16} color="#aaa" />
                             <input
-                                type="email"
+                                type="text"
+                                autoComplete="username"
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
-                                placeholder="you@example.com"
+                                placeholder="admin@valleycentia.com or username"
                                 required
                                 style={{
                                     flex: 1, border: 'none', outline: 'none', padding: '13px 0',
@@ -194,12 +200,12 @@ function AuthPageContent() {
                     </div>
 
                     {/* Error */}
-                    {error && (
+                    {(error || revokedNotice) && (
                         <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} style={{
                             fontSize: '13px', color: '#ef4444', fontWeight: 500, margin: 0,
                             background: '#fef2f2', padding: '10px 14px', borderRadius: '8px',
                         }}>
-                            {error}
+                            {error || revokedNotice}
                         </motion.p>
                     )}
 

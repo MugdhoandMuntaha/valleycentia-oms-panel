@@ -27,6 +27,7 @@ export interface DispatchPointInput {
     id: string;
     name: string;
     dispatches: number; // Non-negative integer
+    returns?: number; // Non-negative integer (returned parcels)
     returnCost: number; // Non-negative number (BDT per unit)
 }
 
@@ -390,7 +391,10 @@ function createInvalidResult(errors: string[]): CalculationResult {
 // ============================================================================
 
 export interface ProductCostRow {
+    rowKey?: string;
     productId: string;
+    sizeId?: string | null;
+    sizeLabel?: string | null;
     productName: string;
     productImage: string | null;
     sku: string | null;
@@ -433,6 +437,7 @@ export function filterProductCostRows(
         result = result.filter(
             (r) =>
                 r.productName.toLowerCase().includes(query) ||
+                (r.sizeLabel && r.sizeLabel.toLowerCase().includes(query)) ||
                 (r.sku && r.sku.toLowerCase().includes(query))
         );
     }
@@ -492,21 +497,27 @@ export function sortProductCostRows(
     ]);
 
     sorted.sort((a, b) => {
+        const cmpNameAndSize = (x: ProductCostRow, y: ProductCostRow) => {
+            const cmp = x.productName.localeCompare(y.productName);
+            if (cmp !== 0) return cmp;
+            return (x.sizeLabel || '').localeCompare(y.sizeLabel || '');
+        };
+
         if (!numericFields.has(sortField)) {
-            return modifier * a.productName.localeCompare(b.productName);
+            return modifier * cmpNameAndSize(a, b);
         }
 
         const valA = extractNumericSortValue(a, sortField);
         const valB = extractNumericSortValue(b, sortField);
 
         // Always keep missing (null) numeric values at the bottom in both asc & desc
-        if (valA === null && valB === null) return 0;
+        if (valA === null && valB === null) return cmpNameAndSize(a, b);
         if (valA === null) return 1;
         if (valB === null) return -1;
 
         if (valA < valB) return -1 * modifier;
         if (valA > valB) return 1 * modifier;
-        return a.productName.localeCompare(b.productName);
+        return cmpNameAndSize(a, b);
     });
 
     return sorted;

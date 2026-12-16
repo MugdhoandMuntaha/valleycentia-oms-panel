@@ -24,6 +24,7 @@ const DispatchPointSchema = new Schema<DispatchPointInput>(
         id: { type: String, required: true },
         name: { type: String, required: true },
         dispatches: { type: Number, required: true, min: 0 },
+        returns: { type: Number, default: 0, min: 0 },
         returnCost: { type: Number, required: true, min: 0 },
     },
     { _id: false }
@@ -43,8 +44,8 @@ const CostDefaultsSchema = new Schema<ICostDefaults>(
         dispatchPoints: {
             type: [DispatchPointSchema],
             default: () => [
-                { id: 'dp-main', name: 'Main Hub', dispatches: 60, returnCost: 30 },
-                { id: 'dp-sec', name: 'Secondary Hub', dispatches: 40, returnCost: 50 },
+                { id: 'dp-main', name: 'Main Hub', dispatches: 60, returns: 0, returnCost: 30 },
+                { id: 'dp-sec', name: 'Secondary Hub', dispatches: 40, returns: 0, returnCost: 50 },
             ],
         },
         returnCost: { type: Number, default: null }, // Legacy fallback

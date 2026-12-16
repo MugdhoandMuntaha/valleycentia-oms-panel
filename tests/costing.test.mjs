@@ -599,4 +599,51 @@ describe('ValleyCentia OMS - Costing Calculation Engine', () => {
 
         assert.equal(validateCalculatorInputs({ ...inputs, adCost: -5 }).isValid, false);
     });
+
+    test('Cost Calculator expands product sizes separately in dropdowns, catalog rows, and saveProductCost', () => {
+        const queriesSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/db/omsQueries.ts'), 'utf8');
+        const clientSrc = fs.readFileSync(path.join(process.cwd(), 'src/app/admin/cost-calculator/CostCalculatorClient.tsx'), 'utf8');
+        const profitPanelSrc = fs.readFileSync(path.join(process.cwd(), 'src/app/admin/cost-calculator/ProfitCalculatorPanel.tsx'), 'utf8');
+        const productModelSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/models/Product.ts'), 'utf8');
+
+        assert.ok(productModelSrc.includes('costPrice?: number | null;'));
+        assert.ok(queriesSrc.includes('sizes.$.costPrice'));
+        assert.ok(queriesSrc.includes('sizes.$.price'));
+        assert.ok(queriesSrc.includes('sz.costPrice !== undefined && sz.costPrice !== null'));
+        assert.ok(clientSrc.includes('prod.sizeLabel ? ` [${prod.sizeLabel}]`'));
+        assert.ok(clientSrc.includes('key={row.rowKey || row.productId}'));
+        assert.ok(profitPanelSrc.includes('p.sizeLabel ? ` [${p.sizeLabel}]`'));
+        assert.ok(queriesSrc.includes('notifyAdminPanel(['));
+        assert.ok(queriesSrc.includes('product:${slug}'));
+        assert.ok(queriesSrc.includes('matchedSize?.isDefault || activeSizes.length === 1'));
+
+        const sizeSRow = {
+            rowKey: 'p-1:s',
+            productId: 'p-1',
+            sizeId: 's',
+            sizeLabel: 's (50 ml)',
+            productName: 'Beauty Serum',
+            sku: null,
+            productImage: null,
+            variantsDiffer: true,
+            sellingPrice: 999,
+            purchasePrice: 500,
+            packagingCost: 20,
+            extraExpense: 10,
+            technicalCost: 5,
+            courierCost: 80,
+            vatPercent: 5,
+            taxPercent: 10,
+            sellingPriceIncludesVat: true,
+            returnCostOverride: null,
+            hasReturnOverride: false,
+            blendedReturnCost: 38,
+            status: 'profitable',
+            outputs: { revenue: 951, cogs: 520, grossProfit: 431, returnCost: 38, operatingExpenses: 133, ebitda: 298, tax: 29.8, netProfit: 268.2, lossAmount: 0, grossMarginPercent: 45, ebitdaMarginPercent: 31, netMarginPercent: 28, returnCostPercent: 4, lossPercent: 0 },
+        };
+        const sizeMRow = { ...sizeSRow, rowKey: 'p-1:m', sizeId: 'm', sizeLabel: 'm (100 ml)', sellingPrice: 2000 };
+        const filtered = filterProductCostRows([sizeSRow, sizeMRow], '50 ml', 'all');
+        assert.equal(filtered.length, 1);
+        assert.equal(filtered[0].sizeLabel, 's (50 ml)');
+    });
 });

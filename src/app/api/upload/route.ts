@@ -5,6 +5,9 @@ import path from 'path';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { isUserAdmin } from '@/lib/authUtils';
+import connectToDatabase from '@/lib/mongodb';
+import User from '@/lib/models/User';
+import { hasMainOmsAccess, sanitizeStaffPermissions } from '@/lib/staffPermissions';
 
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 
@@ -49,15 +52,26 @@ export async function POST(req: NextRequest) {
 
         const user = session.user as Record<string, unknown>;
         const role = ((user.role as string) || 'customer').toLowerCase();
-        if (
-            role === 'suspended' ||
-            !isUserAdmin({
-                userId: (user.id as string) || null,
-                email: session.user.email || null,
-                role,
-            })
-        ) {
-            return NextResponse.json({ error: 'Forbidden: Admin access required' }, { status: 403 });
+        const userId = (user.id as string) || null;
+        const isFullAdmin = isUserAdmin({
+            userId,
+            email: session.user.email || null,
+            role,
+        });
+        let isAuthorizedStaff = false;
+        if (!isFullAdmin && role === 'staff' && userId) {
+            await connectToDatabase();
+            const dbUser = await User.findById(userId)
+                .select('role status permissions')
+                .lean<{ role?: string; status?: string; permissions?: string[] } | null>();
+            isAuthorizedStaff =
+                Boolean(dbUser) &&
+                (dbUser?.role || '').toLowerCase() === 'staff' &&
+                (dbUser?.status || '').toLowerCase() !== 'suspended' &&
+                hasMainOmsAccess(sanitizeStaffPermissions(dbUser?.permissions));
+        }
+        if (role === 'suspended' || (!isFullAdmin && !isAuthorizedStaff)) {
+            return NextResponse.json({ error: 'Forbidden: OMS access required' }, { status: 403 });
         }
 
         const formData = await req.formData();

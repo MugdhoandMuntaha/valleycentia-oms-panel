@@ -18,7 +18,7 @@ const PAID_RETURN_SYNC_STATUSES = [
 
 export async function POST(req: NextRequest) {
     try {
-        const admin = await getAuthorizedAdminOrNull();
+        const admin = await getAuthorizedAdminOrNull(['oms:couriers', 'oms:all_orders']);
         if (!admin) {
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         }

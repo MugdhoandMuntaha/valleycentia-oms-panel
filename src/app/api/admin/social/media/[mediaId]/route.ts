@@ -8,7 +8,7 @@ export async function GET(
     _req: NextRequest,
     context: { params: Promise<{ mediaId: string }> }
 ) {
-    const admin = await getAuthorizedAdminOrNull();
+    const admin = await getAuthorizedAdminOrNull('oms:social_orders');
     if (!admin) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }

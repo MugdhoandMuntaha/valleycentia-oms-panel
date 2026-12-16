@@ -1,6 +1,7 @@
 import connectToDatabase from '@/lib/mongodb';
 import User from '@/lib/models/User';
 import { isUserAdmin } from '@/lib/authUtils';
+import { sanitizeStaffPermissions } from '@/lib/staffPermissions';
 import { signMobileToken } from '@/lib/mobileAuth';
 import { mobileJson, mobileOptionsResponse } from '@/lib/mobileCors';
 import { sanitizeNoSql } from '@/lib/sanitize';
@@ -20,22 +21,24 @@ export async function POST(req: Request) {
         }
 
         const body = sanitizeNoSql(rawBody as { email?: unknown; password?: unknown });
-        const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+        const rawIdentifier = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+        const identifier = rawIdentifier.replace(/^@/, '');
         const password = typeof body.password === 'string' ? body.password : '';
 
-        if (!email || !password) {
+        if (!identifier || !password) {
             return mobileJson(
-                { success: false, error: 'Email and password are required.' },
+                { success: false, error: 'Username or email and password are required.' },
                 { status: 400 }
             );
         }
 
         await connectToDatabase();
-        const user = await User.findOne({ email }).select('+password');
+        const query = identifier.includes('@') ? { email: identifier } : { username: identifier };
+        const user = await User.findOne(query).select('+password');
 
         if (!user) {
             return mobileJson(
-                { success: false, error: 'No account found with this email.' },
+                { success: false, error: 'No account found with this username or email.' },
                 { status: 401 }
             );
         }
@@ -49,10 +52,14 @@ export async function POST(req: Request) {
 
         const userId = String(user._id);
         const role = (user.role || 'customer').toLowerCase();
+        const isFullAdmin = isUserAdmin({ userId, email: user.email, role });
+        const cleanPerms = sanitizeStaffPermissions(user.permissions);
+        const canMobileScan =
+            role === 'staff' && (cleanPerms.includes('parcel:scan') || cleanPerms.includes('oms:parcel_scan'));
 
-        if (!isUserAdmin({ userId, email: user.email, role })) {
+        if (!isFullAdmin && !canMobileScan) {
             return mobileJson(
-                { success: false, error: 'Access denied. Only OMS admins can use the scanner app.' },
+                { success: false, error: 'Access denied. Only authorized OMS staff or admins can use the scanner app.' },
                 { status: 403 }
             );
         }

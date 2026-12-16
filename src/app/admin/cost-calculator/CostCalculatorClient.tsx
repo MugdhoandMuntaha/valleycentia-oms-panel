@@ -131,7 +131,10 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
             initialData.allProducts && initialData.allProducts.length > 0
                 ? initialData.allProducts
                 : initialData.rows.map((r) => ({
+                    optionKey: r.rowKey || r.productId,
                     productId: r.productId,
+                    sizeId: r.sizeId ?? null,
+                    sizeLabel: r.sizeLabel ?? null,
                     productName: r.productName,
                     sku: r.sku,
                     sellingPrice: r.sellingPrice,
@@ -148,11 +151,11 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                     hasReturnOverride: r.hasReturnOverride,
                 }));
 
-        return baseList.map((item) =>
-            localProductOverrides[item.productId]
-                ? { ...item, ...localProductOverrides[item.productId] }
-                : item
-        );
+        return baseList.map((item) => {
+            const key = item.optionKey || item.productId;
+            const override = localProductOverrides[key] || localProductOverrides[item.productId];
+            return override ? { ...item, ...override } : item;
+        });
     }, [initialData.allProducts, initialData.rows, localProductOverrides]);
 
     const [selectedDropdownProductId, setSelectedDropdownProductId] = useState<string>('');
@@ -287,12 +290,13 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
         showToast('success', 'Loaded current system defaults and dispatch mix.');
     };
 
-    const loadProductById = (productId: string) => {
-        setSelectedDropdownProductId(productId);
-        if (!productId) return;
-        const prod = allProductsList.find((p) => p.productId === productId);
+    const loadProductById = (optionKeyOrId: string) => {
+        setSelectedDropdownProductId(optionKeyOrId);
+        if (!optionKeyOrId) return;
+        const prod = allProductsList.find((p) => (p.optionKey || p.productId) === optionKeyOrId || p.productId === optionKeyOrId);
         if (!prod) return;
 
+        const displayName = prod.sizeLabel ? `${prod.productName} [${prod.sizeLabel}]` : prod.productName;
         const hasPurchase = prod.purchasePrice !== null && prod.purchasePrice !== undefined;
         setCalcSellingPrice(prod.sellingPrice || 0);
         setCalcPurchasePrice(hasPurchase ? Number(prod.purchasePrice) : 0);
@@ -314,9 +318,9 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
         }
 
         if (!hasPurchase) {
-            showToast('info', `Loaded "${prod.productName}" (purchase cost is not set yet — defaulted to ৳0).`);
+            showToast('info', `Loaded "${displayName}" (purchase cost is not set yet — defaulted to ৳0).`);
         } else {
-            showToast('success', `Loaded "${prod.productName}" into calculator.`);
+            showToast('success', `Loaded "${displayName}" into calculator.`);
         }
     };
 
@@ -328,7 +332,9 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
             return;
         }
 
-        const targetProduct = allProductsList.find((p) => p.productId === selectedDropdownProductId);
+        const targetProduct = allProductsList.find(
+            (p) => (p.optionKey || p.productId) === selectedDropdownProductId || p.productId === selectedDropdownProductId
+        );
         if (!targetProduct) {
             showToast('error', 'Selected product was not found in catalog.');
             return;
@@ -358,7 +364,8 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                     ? Math.round(liveCalculation.blendedReturnCostPerUnit * 100) / 100
                     : null);
 
-            const res = await saveProductCost(selectedDropdownProductId, {
+            const res = await saveProductCost(targetProduct.productId, {
+                sizeId: targetProduct.sizeId ?? null,
                 sellingPrice: calcSellingPrice,
                 purchasePrice: calcPurchasePrice,
                 packagingCost: calcPackagingCost,
@@ -487,7 +494,9 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
 
     // Row Actions: Load into calculator
     const handleLoadProductIntoCalculator = (prod: ProductCostRow) => {
-        setSelectedDropdownProductId(prod.productId);
+        const optionKey = prod.rowKey || prod.productId;
+        const displayName = prod.sizeLabel ? `${prod.productName} [${prod.sizeLabel}]` : prod.productName;
+        setSelectedDropdownProductId(optionKey);
         setCalcSellingPrice(prod.sellingPrice || 0);
         setCalcPurchasePrice(prod.purchasePrice !== null ? prod.purchasePrice : 0);
         setCalcPackagingCost(prod.packagingCost);
@@ -510,9 +519,9 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
         setActiveTab('calculator');
         window.scrollTo({ top: 0, behavior: 'smooth' });
         if (prod.purchasePrice === null) {
-            showToast('info', `Loaded "${prod.productName}" (purchase cost is not set yet — defaulted to ৳0).`);
+            showToast('info', `Loaded "${displayName}" (purchase cost is not set yet — defaulted to ৳0).`);
         } else {
-            showToast('success', `Loaded "${prod.productName}" into calculator.`);
+            showToast('success', `Loaded "${displayName}" into calculator.`);
         }
     };
 
@@ -586,6 +595,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
         }
 
         const payload = {
+            sizeId: editingProduct.sizeId ?? null,
             ...(sellingVal !== undefined ? { sellingPrice: sellingVal } : {}),
             purchasePrice: purchaseVal,
             packagingCost: packagingVal,
@@ -606,9 +616,11 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
         try {
             const res = await saveProductCost(editingProduct.productId, payload);
             if (res.success) {
+                const editKey = editingProduct.rowKey || editingProduct.productId;
                 setLocalProductOverrides((prev) => {
-                    if (!(editingProduct.productId in prev)) return prev;
+                    if (!(editKey in prev) && !(editingProduct.productId in prev)) return prev;
                     const next = { ...prev };
+                    delete next[editKey];
                     delete next[editingProduct.productId];
                     return next;
                 });
@@ -737,10 +749,11 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
     };
 
     const toggleSelectAll = () => {
-        if (selectedIds.length === initialData.rows.length) {
+        const uniqueIds = Array.from(new Set(initialData.rows.map((r) => r.productId)));
+        if (selectedIds.length === uniqueIds.length && uniqueIds.length > 0) {
             setSelectedIds([]);
         } else {
-            setSelectedIds(initialData.rows.map((r) => r.productId));
+            setSelectedIds(uniqueIds);
         }
     };
 
@@ -968,7 +981,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                     : (liveCalculation.units > 0 ? liveCalculation.cogs + liveCalculation.operatingExpenses : null);
                 const headlineGrossProfit = isUnitMode ? liveUnitCalculation.grossProfit : (liveCalculation.units > 0 ? liveCalculation.grossProfit : null);
                 const selectedProductObj = selectedDropdownProductId
-                    ? allProductsList.find((p) => p.productId === selectedDropdownProductId)
+                    ? allProductsList.find((p) => (p.optionKey || p.productId) === selectedDropdownProductId || p.productId === selectedDropdownProductId)
                     : null;
                 const blendedReturnPerUnit = liveCalculation.blendedReturnCostPerUnit ?? calcDispatchPoints[0]?.returnCost ?? 0;
                 const displayedReturnPerUnit = Math.round(blendedReturnPerUnit * 100) / 100;
@@ -1047,12 +1060,15 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                         outline: 'none',
                                     }}
                                 >
-                                    <option value="">-- Custom / What-If Simulation ({allProductsList.length} catalog products) --</option>
-                                    {allProductsList.map((prod) => (
-                                        <option key={prod.productId} value={prod.productId}>
-                                            {prod.productName} — Sell: ৳{prod.sellingPrice.toLocaleString()}{prod.purchasePrice !== null ? ` | Cost: ৳${prod.purchasePrice}` : ''}{prod.sku ? ` (${prod.sku})` : ''}
-                                        </option>
-                                    ))}
+                                    <option value="">-- Custom / What-If Simulation ({allProductsList.length} product/size entries) --</option>
+                                    {allProductsList.map((prod) => {
+                                        const optKey = prod.optionKey || prod.productId;
+                                        return (
+                                            <option key={optKey} value={optKey}>
+                                                {prod.productName}{prod.sizeLabel ? ` [${prod.sizeLabel}]` : ''} — Sell: ৳{prod.sellingPrice.toLocaleString()}{prod.purchasePrice !== null ? ` | Cost: ৳${prod.purchasePrice}` : ''}{prod.sku ? ` (${prod.sku})` : ''}
+                                            </option>
+                                        );
+                                    })}
                                 </select>
                             </div>
 
@@ -2050,7 +2066,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
 
                                         return (
                                             <tr
-                                                key={row.productId}
+                                                key={row.rowKey || row.productId}
                                                 style={{
                                                     borderBottom: '1px solid var(--color-border)',
                                                     background: isSelected ? 'var(--color-accent-glow)' : 'transparent',
@@ -2089,15 +2105,30 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                                             )}
                                                         </div>
                                                         <div style={{ minWidth: 0 }}>
-                                                            <div style={{
-                                                                fontWeight: 600,
-                                                                color: 'var(--color-text-primary)',
-                                                                whiteSpace: 'nowrap',
-                                                                overflow: 'hidden',
-                                                                textOverflow: 'ellipsis',
-                                                                maxWidth: 220,
-                                                            }}>
-                                                                {row.productName}
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                                                <span style={{
+                                                                    fontWeight: 600,
+                                                                    color: 'var(--color-text-primary)',
+                                                                    whiteSpace: 'nowrap',
+                                                                    overflow: 'hidden',
+                                                                    textOverflow: 'ellipsis',
+                                                                    maxWidth: 190,
+                                                                }}>
+                                                                    {row.productName}
+                                                                </span>
+                                                                {row.sizeLabel && (
+                                                                    <span style={{
+                                                                        fontSize: 10,
+                                                                        fontWeight: 700,
+                                                                        padding: '1px 6px',
+                                                                        borderRadius: 999,
+                                                                        background: 'var(--color-info-bg)',
+                                                                        color: 'var(--color-info-text)',
+                                                                        flexShrink: 0,
+                                                                    }}>
+                                                                        {row.sizeLabel}
+                                                                    </span>
+                                                                )}
                                                             </div>
                                                             <div style={{ fontSize: 10, color: 'var(--color-text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
                                                                 {row.sku && <span>SKU: {row.sku}</span>}
@@ -2368,6 +2399,7 @@ export default function CostCalculatorClient({ initialData, initialParams }: Cos
                                 <h3 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Product Cost Profile</h3>
                                 <p style={{ fontSize: 12, color: 'var(--color-text-muted)', margin: '2px 0 0 0' }}>
                                     {editingProduct.productName}
+                                    {editingProduct.sizeLabel ? ` — ${editingProduct.sizeLabel}` : ''}
                                 </p>
                             </div>
                             <button

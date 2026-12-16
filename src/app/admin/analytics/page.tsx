@@ -1,16 +1,33 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { 
-    BarChart3, Calendar, MapPin, PieChart, Loader2,
-    TrendingUp, BadgeCent, RefreshCw, ShoppingBag, XCircle, Clock
+import {
+    Calendar, MapPin, PieChart, Loader2, RefreshCw
 } from 'lucide-react';
 import { getAdminSalesAnalytics, SalesAnalyticsReport } from '@/lib/db/omsQueries';
+import {
+    buildDailySalesChartSeries,
+    buildProductSalesPieSlices,
+    DailyChartRange,
+    describePieArcPath,
+} from '@/lib/costing/profitAnalytics';
+import ProfitCostAnalyticsSection from '@/components/admin/ProfitCostAnalyticsSection';
+
+function formatCompactBdtLabel(val: number): string {
+    if (val >= 1000) {
+        const k = val / 1000;
+        return `৳${Number.isInteger(k) ? k : k.toFixed(1)}k`;
+    }
+    return `৳${Math.round(val).toLocaleString()}`;
+}
 
 export default function SalesAnalyticsPage() {
     const [report, setReport] = useState<SalesAnalyticsReport | null>(null);
     const [loading, setLoading] = useState(true);
     const [dailyMetric, setDailyMetric] = useState<'revenue' | 'count'>('revenue');
+    const [dailyRange, setDailyRange] = useState<DailyChartRange>('all');
+    const [productPieMetric, setProductPieMetric] = useState<'revenue' | 'units'>('revenue');
+    const [hoveredSliceId, setHoveredSliceId] = useState<string | null>(null);
     const [hoveredBar, setHoveredBar] = useState<{ type: string; index: number; text: string } | null>(null);
 
     const loadData = async () => {
@@ -26,7 +43,10 @@ export default function SalesAnalyticsPage() {
     };
 
     useEffect(() => {
-        loadData();
+        const timer = window.setTimeout(() => {
+            void loadData();
+        }, 0);
+        return () => window.clearTimeout(timer);
     }, []);
 
     if (loading || !report) {
@@ -38,72 +58,65 @@ export default function SalesAnalyticsPage() {
         );
     }
 
-    const { dailySales, districtSales, statusReport } = report;
+    const { dailySales, districtSales } = report;
+    const productSales = report.productSales || [];
+
+    const fallbackAllDaily = (report.allDailySales && report.allDailySales.length > 0)
+        ? report.allDailySales
+        : dailySales
+            .filter(d => d.revenue > 0 || d.count > 0)
+            .map((d, idx) => ({
+                isoDate: d.isoDate || `day-${idx}`,
+                date: d.date,
+                revenue: d.revenue,
+                count: d.count,
+            }));
+    const todayIsoDate = report.todayIsoDate || new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Dhaka',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+    }).format(new Date());
+    const chartDailySales = buildDailySalesChartSeries(fallbackAllDaily, dailyRange, todayIsoDate);
 
     // Calculate dynamic values for daily histogram scaling
-    const maxDailyRevenue = Math.max(...dailySales.map(d => d.revenue), 1);
-    const maxDailyCount = Math.max(...dailySales.map(d => d.count), 1);
+    const maxDailyRevenue = Math.max(...chartDailySales.map(d => d.revenue), 1);
+    const maxDailyCount = Math.max(...chartDailySales.map(d => d.count), 1);
     const maxDailyVal = dailyMetric === 'revenue' ? maxDailyRevenue : maxDailyCount;
+    const periodRevenue = chartDailySales.reduce((sum, d) => sum + d.revenue, 0);
+    const periodOrders = chartDailySales.reduce((sum, d) => sum + d.count, 0);
+    const activeDaysCount = chartDailySales.filter(d => d.count > 0).length;
+    const rangeLabelMap: Record<DailyChartRange, string> = {
+        all: 'All Active Days',
+        '15d': 'Last 15 Days',
+        '30d': 'Last 30 Days',
+        '60d': 'Last 60 Days',
+    };
+    const labelStep = chartDailySales.length > 15 ? Math.ceil(chartDailySales.length / 10) : 1;
 
     // Calculate dynamic values for district histogram scaling
     const maxDistrictRevenue = Math.max(...districtSales.map(d => d.revenue), 1);
 
-    // Calculate aggregated overall stats
-    const totalSalesVolume = statusReport
-        .filter(s => !s.status.toLowerCase().includes('cancelled') && !s.status.toLowerCase().includes('return'))
-        .reduce((sum, s) => sum + s.revenue, 0);
-    const totalOrdersCount = statusReport.reduce((sum, s) => sum + s.count, 0);
-    const confirmedData = statusReport.find(s => s.status.includes('Confirmed')) || { revenue: 0, count: 0 };
-    const cancelledData = statusReport.find(s => s.status.includes('Cancelled')) || { revenue: 0, count: 0 };
+    // Build per-product delivered pie slices
+    const pieSlices = buildProductSalesPieSlices(productSales, productPieMetric, 7);
+    const totalProductRevenue = productSales.reduce((sum, p) => sum + p.revenue, 0);
+    const totalProductUnits = productSales.reduce((sum, p) => sum + p.units, 0);
+    const hoveredSlice = pieSlices.find((s) => s.productId === hoveredSliceId) || null;
 
     return (
         <div style={{ paddingBottom: 60 }}>
             {/* Header */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 28 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 28, flexWrap: 'wrap', gap: 12 }}>
                 <div>
-                    <h1 style={{ fontSize: 28, fontWeight: 800, fontFamily: "'Outfit', sans-serif", marginBottom: 4 }}>Sales Analytics</h1>
-                    <p style={{ color: 'var(--color-text-muted)', fontSize: 14 }}>Visualize performance metrics, order statuses, and regional distributions</p>
+                    <h1 style={{ fontSize: 28, fontWeight: 800, fontFamily: "'Outfit', sans-serif", marginBottom: 4 }}>Actual Sales Report</h1>
+                    <p style={{ color: 'var(--color-text-muted)', fontSize: 14 }}>Realized sales, daily sales register, and product profitability from delivered orders only</p>
                 </div>
                 <button onClick={loadData} style={refreshButtonStyle}>
                     <RefreshCw size={14} /> Refresh Reports
                 </button>
             </div>
 
-            {/* Overall Summary Cards */}
-            <div style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                gap: 20,
-                marginBottom: 32,
-            }}>
-                <div style={statCardStyle}>
-                    <div style={{ ...iconWrapperStyle, background: 'var(--color-accent-glow)' }}>
-                        <TrendingUp size={20} style={{ color: 'var(--color-accent)' }} />
-                    </div>
-                    <div>
-                        <div style={statValStyle}>৳{totalSalesVolume.toLocaleString()}</div>
-                        <div style={statLabelStyle}>Total Projected Sales</div>
-                    </div>
-                </div>
-                <div style={statCardStyle}>
-                    <div style={{ ...iconWrapperStyle, background: 'rgba(34, 197, 94, 0.1)' }}>
-                        <ShoppingBag size={20} style={{ color: '#22c55e' }} />
-                    </div>
-                    <div>
-                        <div style={statValStyle}>{confirmedData.count}</div>
-                        <div style={statLabelStyle}>Confirmed Orders</div>
-                    </div>
-                </div>
-                <div style={statCardStyle}>
-                    <div style={{ ...iconWrapperStyle, background: 'rgba(239, 68, 68, 0.1)' }}>
-                        <XCircle size={20} style={{ color: '#ef4444' }} />
-                    </div>
-                    <div>
-                        <div style={statValStyle}>{cancelledData.count}</div>
-                        <div style={statLabelStyle}>Cancelled Orders</div>
-                    </div>
-                </div>
-            </div>
+            <ProfitCostAnalyticsSection />
 
             {/* Grid Layout for Charts */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 28 }}>
@@ -111,23 +124,46 @@ export default function SalesAnalyticsPage() {
                 {/* 1. Date Daily Histogram Card */}
                 <div style={chartCardStyle}>
                     <div style={chartHeaderStyle}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            <Calendar size={18} style={{ color: 'var(--color-accent)' }} />
-                            <h2 style={chartTitleStyle}>Sales Report according to Date</h2>
+                        <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                <Calendar size={18} style={{ color: 'var(--color-accent)' }} />
+                                <h2 style={chartTitleStyle}>Daily Actual Sales ({rangeLabelMap[dailyRange]})</h2>
+                            </div>
+                            <p style={{ fontSize: 12, color: 'var(--color-text-muted)', margin: '4px 0 0 26px' }}>
+                                ৳{periodRevenue.toLocaleString()} across {periodOrders} delivered order{periodOrders === 1 ? '' : 's'} ({activeDaysCount} active day{activeDaysCount === 1 ? '' : 's'})
+                            </p>
                         </div>
-                        <div style={metricToggleGroupStyle}>
-                            <button 
-                                onClick={() => setDailyMetric('revenue')} 
-                                style={{ ...metricToggleButtonStyle, ...(dailyMetric === 'revenue' ? metricActiveStyle : {}) }}
-                            >
-                                Revenue (৳)
-                            </button>
-                            <button 
-                                onClick={() => setDailyMetric('count')} 
-                                style={{ ...metricToggleButtonStyle, ...(dailyMetric === 'count' ? metricActiveStyle : {}) }}
-                            >
-                                Orders
-                            </button>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                            <div style={metricToggleGroupStyle}>
+                                {([
+                                    { id: 'all', label: 'All' },
+                                    { id: '15d', label: '15D' },
+                                    { id: '30d', label: '30D' },
+                                    { id: '60d', label: '60D' },
+                                ] as Array<{ id: DailyChartRange; label: string }>).map((opt) => (
+                                    <button
+                                        key={opt.id}
+                                        onClick={() => setDailyRange(opt.id)}
+                                        style={{ ...metricToggleButtonStyle, ...(dailyRange === opt.id ? metricActiveStyle : {}) }}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
+                            <div style={metricToggleGroupStyle}>
+                                <button
+                                    onClick={() => setDailyMetric('revenue')}
+                                    style={{ ...metricToggleButtonStyle, ...(dailyMetric === 'revenue' ? metricActiveStyle : {}) }}
+                                >
+                                    Revenue (৳)
+                                </button>
+                                <button
+                                    onClick={() => setDailyMetric('count')}
+                                    style={{ ...metricToggleButtonStyle, ...(dailyMetric === 'count' ? metricActiveStyle : {}) }}
+                                >
+                                    Orders
+                                </button>
+                            </div>
                         </div>
                     </div>
 
@@ -140,15 +176,16 @@ export default function SalesAnalyticsPage() {
                                 top: 10,
                                 left: '50%',
                                 transform: 'translateX(-50%)',
-                                background: 'rgba(10,10,11,0.95)',
-                                border: '1px solid var(--color-border)',
+                                background: 'var(--color-bg-secondary)',
+                                border: '1px solid var(--color-border-hover)',
                                 borderRadius: 8,
                                 padding: '6px 12px',
                                 fontSize: 12,
                                 color: 'var(--color-text-primary)',
                                 pointerEvents: 'none',
                                 zIndex: 10,
-                                boxShadow: '0 4px 12px rgba(0,0,0,0.5)'
+                                boxShadow: 'var(--shadow-md)',
+                                whiteSpace: 'nowrap',
                             }}>
                                 {hoveredBar.text}
                             </div>
@@ -169,47 +206,88 @@ export default function SalesAnalyticsPage() {
                             })}
 
                             {/* Histogram Bars */}
-                            {dailySales.length === 0 ? (
+                            {chartDailySales.length === 0 ? (
                                 <text x="400" y="120" fill="var(--color-text-muted)" fontSize="13" textAnchor="middle">
-                                    No daily sales data available for this period
+                                    No delivered orders found in this period
                                 </text>
-                            ) : dailySales.map((item, idx) => {
-                                const slotWidth = 720 / dailySales.length;
-                                const barWidth = Math.min(slotWidth * 0.7, 40);
+                            ) : chartDailySales.map((item, idx) => {
+                                const slotWidth = 720 / chartDailySales.length;
+                                const barWidth = Math.max(Math.min(slotWidth * 0.68, 44), 4);
                                 const x = 60 + idx * slotWidth + (slotWidth - barWidth) / 2;
                                 const currentVal = dailyMetric === 'revenue' ? item.revenue : item.count;
-                                const barHeight = (currentVal / maxDailyVal) * 160;
+                                const barHeight = currentVal > 0 ? Math.max((currentVal / maxDailyVal) * 160, 4) : 0;
                                 const y = 200 - barHeight;
+                                const showXLabel = idx === 0 || idx === chartDailySales.length - 1 || idx % labelStep === 0;
+                                const tooltipText = `${item.date} — ৳${item.revenue.toLocaleString()} (${item.count} delivered order${item.count === 1 ? '' : 's'})`;
 
                                 return (
-                                    <g key={idx}>
-                                        {/* Bar rect */}
+                                    <g key={item.isoDate || idx}>
+                                        {/* Full-height transparent hover target so zero-sale days are also inspectable */}
                                         <rect
-                                            x={x}
-                                            y={y}
-                                            width={barWidth}
-                                            height={Math.max(barHeight, 3)}
-                                            fill={dailyMetric === 'revenue' ? 'url(#goldenGradient)' : 'url(#blueGradient)'}
-                                            rx="4"
-                                            style={{ cursor: 'pointer', transition: 'all 0.2s' }}
+                                            x={60 + idx * slotWidth}
+                                            y={40}
+                                            width={slotWidth}
+                                            height={162}
+                                            fill="transparent"
+                                            style={{ cursor: 'pointer' }}
                                             onMouseEnter={() => setHoveredBar({
                                                 type: 'daily',
                                                 index: idx,
-                                                text: `${item.date} — ${dailyMetric === 'revenue' ? `৳${item.revenue.toLocaleString()}` : `${item.count} orders`}`
+                                                text: tooltipText,
                                             })}
                                             onMouseLeave={() => setHoveredBar(null)}
                                         />
-                                        
-                                        {/* Labels */}
-                                        <text 
-                                            x={x + barWidth / 2} 
-                                            y="220" 
-                                            fill="var(--color-text-muted)" 
-                                            fontSize="9.5" 
-                                            textAnchor="middle"
-                                        >
-                                            {item.date}
-                                        </text>
+
+                                        {currentVal > 0 ? (
+                                            <>
+                                                <rect
+                                                    x={x}
+                                                    y={y}
+                                                    width={barWidth}
+                                                    height={barHeight}
+                                                    fill={dailyMetric === 'revenue' ? 'url(#goldenGradient)' : 'url(#blueGradient)'}
+                                                    rx="4"
+                                                    style={{ pointerEvents: 'none', transition: 'all 0.2s' }}
+                                                />
+                                                {chartDailySales.length <= 15 && (
+                                                    <text
+                                                        x={x + barWidth / 2}
+                                                        y={Math.max(y - 6, 16)}
+                                                        fill="var(--color-text-secondary)"
+                                                        fontSize="10"
+                                                        fontWeight="700"
+                                                        textAnchor="middle"
+                                                        style={{ pointerEvents: 'none' }}
+                                                    >
+                                                        {dailyMetric === 'revenue' ? formatCompactBdtLabel(currentVal) : currentVal}
+                                                    </text>
+                                                )}
+                                            </>
+                                        ) : (
+                                            <rect
+                                                x={x}
+                                                y={198}
+                                                width={barWidth}
+                                                height={2}
+                                                fill="var(--color-border)"
+                                                opacity={0.6}
+                                                rx="1"
+                                                style={{ pointerEvents: 'none' }}
+                                            />
+                                        )}
+
+                                        {/* X-axis Labels */}
+                                        {showXLabel && (
+                                            <text
+                                                x={x + barWidth / 2}
+                                                y="220"
+                                                fill="var(--color-text-muted)"
+                                                fontSize="9.5"
+                                                textAnchor="middle"
+                                            >
+                                                {item.date}
+                                            </text>
+                                        )}
                                     </g>
                                 );
                             })}
@@ -229,15 +307,176 @@ export default function SalesAnalyticsPage() {
                     </div>
                 </div>
 
-                {/* Grid for Bottom Two Reports */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 24 }}>
-                    
-                    {/* 2. District Sales Report Card */}
+                {/* Bottom Breakdown Grid: Product Sales Pie + District Sales */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 24 }}>
+                    {/* 2. Product Sales Pie Chart Card */}
+                    <div style={chartCardStyle}>
+                        <div style={{ ...chartHeaderStyle, marginBottom: 20 }}>
+                            <div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                    <PieChart size={18} style={{ color: 'var(--color-accent)' }} />
+                                    <h2 style={chartTitleStyle}>Product Sales Breakdown (Delivered)</h2>
+                                </div>
+                                <p style={{ fontSize: 12, color: 'var(--color-text-muted)', margin: '4px 0 0 26px' }}>
+                                    ৳{totalProductRevenue.toLocaleString()} · {totalProductUnits.toLocaleString()} units across {productSales.length} product{productSales.length === 1 ? '' : 's'}
+                                </p>
+                            </div>
+                            <div style={metricToggleGroupStyle}>
+                                <button
+                                    onClick={() => setProductPieMetric('revenue')}
+                                    style={{ ...metricToggleButtonStyle, ...(productPieMetric === 'revenue' ? metricActiveStyle : {}) }}
+                                >
+                                    Revenue (৳)
+                                </button>
+                                <button
+                                    onClick={() => setProductPieMetric('units')}
+                                    style={{ ...metricToggleButtonStyle, ...(productPieMetric === 'units' ? metricActiveStyle : {}) }}
+                                >
+                                    Units
+                                </button>
+                            </div>
+                        </div>
+
+                        {pieSlices.length === 0 ? (
+                            <div style={{ textAlign: 'center', padding: '48px 0', color: 'var(--color-text-muted)' }}>
+                                No delivered product sales found.
+                            </div>
+                        ) : (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 24 }}>
+                                {/* Interactive SVG Donut Chart */}
+                                <div style={{ width: 210, height: 210, flexShrink: 0, margin: '0 auto' }}>
+                                    <svg viewBox="0 0 220 220" style={{ width: '100%', height: '100%' }}>
+                                        {pieSlices.map((slice) => {
+                                            const isHovered = hoveredSliceId === slice.productId;
+                                            const path = describePieArcPath(
+                                                110,
+                                                110,
+                                                isHovered ? 96 : 90,
+                                                54,
+                                                slice.startAngle,
+                                                slice.endAngle
+                                            );
+                                            return (
+                                                <path
+                                                    key={slice.productId}
+                                                    d={path}
+                                                    fill={slice.color}
+                                                    fillRule="evenodd"
+                                                    stroke="var(--color-bg-secondary)"
+                                                    strokeWidth={2}
+                                                    opacity={hoveredSliceId && !isHovered ? 0.5 : 1}
+                                                    style={{ cursor: 'pointer', transition: 'all 0.18s ease' }}
+                                                    onMouseEnter={() => setHoveredSliceId(slice.productId)}
+                                                    onMouseLeave={() => setHoveredSliceId(null)}
+                                                />
+                                            );
+                                        })}
+
+                                        {/* Center Readout */}
+                                        {hoveredSlice ? (
+                                            <g style={{ pointerEvents: 'none' }}>
+                                                <text x="110" y="99" textAnchor="middle" fill="var(--color-text-primary)" fontSize="16" fontWeight="800">
+                                                    {hoveredSlice.sharePercent.toFixed(1)}%
+                                                </text>
+                                                <text x="110" y="117" textAnchor="middle" fill="var(--color-accent)" fontSize="12" fontWeight="700">
+                                                    {productPieMetric === 'revenue'
+                                                        ? formatCompactBdtLabel(hoveredSlice.revenue)
+                                                        : `${hoveredSlice.units} units`}
+                                                </text>
+                                                <text x="110" y="133" textAnchor="middle" fill="var(--color-text-muted)" fontSize="10">
+                                                    {hoveredSlice.productName.length > 16
+                                                        ? `${hoveredSlice.productName.slice(0, 15)}…`
+                                                        : hoveredSlice.productName}
+                                                </text>
+                                            </g>
+                                        ) : (
+                                            <g style={{ pointerEvents: 'none' }}>
+                                                <text x="110" y="106" textAnchor="middle" fill="var(--color-text-primary)" fontSize="16" fontWeight="800">
+                                                    {productPieMetric === 'revenue'
+                                                        ? formatCompactBdtLabel(totalProductRevenue)
+                                                        : totalProductUnits.toLocaleString()}
+                                                </text>
+                                                <text x="110" y="124" textAnchor="middle" fill="var(--color-text-muted)" fontSize="10.5" fontWeight="600">
+                                                    {productPieMetric === 'revenue' ? 'Total Revenue' : 'Units Sold'}
+                                                </text>
+                                            </g>
+                                        )}
+                                    </svg>
+                                </div>
+
+                                {/* Interactive Legend */}
+                                <div style={{ flex: '1 1 200px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                                    {pieSlices.map((slice) => {
+                                        const isHovered = hoveredSliceId === slice.productId;
+                                        return (
+                                            <div
+                                                key={slice.productId}
+                                                onMouseEnter={() => setHoveredSliceId(slice.productId)}
+                                                onMouseLeave={() => setHoveredSliceId(null)}
+                                                style={{
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'space-between',
+                                                    gap: 10,
+                                                    padding: '8px 10px',
+                                                    borderRadius: 8,
+                                                    border: `1px solid ${isHovered ? 'var(--color-border-hover)' : 'transparent'}`,
+                                                    background: isHovered ? 'var(--color-bg-tertiary)' : 'transparent',
+                                                    cursor: 'pointer',
+                                                    transition: 'all 0.15s ease',
+                                                }}
+                                            >
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                                                    <span
+                                                        style={{
+                                                            width: 10,
+                                                            height: 10,
+                                                            borderRadius: 3,
+                                                            background: slice.color,
+                                                            flexShrink: 0,
+                                                        }}
+                                                    />
+                                                    <div style={{ minWidth: 0 }}>
+                                                        <div
+                                                            title={slice.productName}
+                                                            style={{
+                                                                fontSize: 12.5,
+                                                                fontWeight: 700,
+                                                                color: 'var(--color-text-primary)',
+                                                                whiteSpace: 'nowrap',
+                                                                overflow: 'hidden',
+                                                                textOverflow: 'ellipsis',
+                                                            }}
+                                                        >
+                                                            {slice.productName}
+                                                        </div>
+                                                        <div style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>
+                                                            {slice.units} units · {slice.orderCount} order{slice.orderCount === 1 ? '' : 's'}
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                                <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                                                    <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--color-text-primary)' }}>
+                                                        {slice.sharePercent.toFixed(1)}%
+                                                    </div>
+                                                    <div style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>
+                                                        ৳{slice.revenue.toLocaleString()}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* 3. District Sales Report Card */}
                     <div style={chartCardStyle}>
                         <div style={{ ...chartHeaderStyle, marginBottom: 20 }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                                 <MapPin size={18} style={{ color: '#a855f7' }} />
-                                <h2 style={chartTitleStyle}>Sales Report according to District</h2>
+                                <h2 style={chartTitleStyle}>Actual Sales by District (Delivered)</h2>
                             </div>
                         </div>
 
@@ -282,107 +521,13 @@ export default function SalesAnalyticsPage() {
                             )}
                         </div>
                     </div>
-
-                    {/* 3. Overall Sales Status Card */}
-                    <div style={chartCardStyle}>
-                        <div style={{ ...chartHeaderStyle, marginBottom: 20 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                <PieChart size={18} style={{ color: '#22c55e' }} />
-                                <h2 style={chartTitleStyle}>Overall Sales Report (Volume & Count)</h2>
-                            </div>
-                        </div>
-
-                        {/* Overall stats list */}
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-                            {statusReport.map((item) => {
-                                const isCancelled = item.status.toLowerCase().includes('cancelled');
-                                const isConfirmed = item.status.toLowerCase().includes('confirmed');
-                                const barColor = isCancelled ? '#ef4444' : isConfirmed ? '#22c55e' : '#f5c518';
-                                const pctWidth = totalOrdersCount > 0 ? (item.count / totalOrdersCount) * 100 : 0;
-
-                                return (
-                                    <div key={item.status} style={{
-                                        background: 'var(--color-bg-tertiary)',
-                                        border: '1px solid var(--color-border)',
-                                        borderRadius: 'var(--radius-md)',
-                                        padding: '16px 20px',
-                                        display: 'flex',
-                                        flexDirection: 'column',
-                                        gap: 12
-                                    }}>
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                            <div>
-                                                <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--color-text-primary)' }}>{item.status}</div>
-                                                <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                                                    {item.count} orders ({Math.round(pctWidth)}% of total)
-                                                </div>
-                                            </div>
-                                            <div style={{ fontSize: 18, fontWeight: 800, color: barColor, fontFamily: "'Outfit', sans-serif" }}>
-                                                ৳{item.revenue.toLocaleString()}
-                                            </div>
-                                        </div>
-                                        {/* Status weight bar */}
-                                        <div style={{
-                                            width: '100%',
-                                            height: 6,
-                                            background: 'var(--color-bg-secondary)',
-                                            borderRadius: 999,
-                                            overflow: 'hidden'
-                                        }}>
-                                            <div style={{
-                                                width: `${pctWidth}%`,
-                                                height: '100%',
-                                                background: barColor,
-                                                borderRadius: 999
-                                            }} />
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    </div>
-
                 </div>
-
             </div>
         </div>
     );
 }
 
 // Styling elements
-const statCardStyle: React.CSSProperties = {
-    background: 'var(--color-bg-secondary)',
-    border: '1px solid var(--color-border)',
-    borderRadius: 'var(--radius-lg)',
-    padding: 24,
-    display: 'flex',
-    alignItems: 'center',
-    gap: 16,
-};
-
-const iconWrapperStyle: React.CSSProperties = {
-    width: 48,
-    height: 48,
-    borderRadius: 'var(--radius-md)',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-};
-
-const statValStyle: React.CSSProperties = {
-    fontSize: 26,
-    fontWeight: 800,
-    fontFamily: "'Outfit', sans-serif",
-    lineHeight: 1,
-    color: 'var(--color-text-primary)',
-};
-
-const statLabelStyle: React.CSSProperties = {
-    fontSize: 12,
-    color: 'var(--color-text-muted)',
-    marginTop: 4,
-};
-
 const chartCardStyle: React.CSSProperties = {
     background: 'var(--color-bg-secondary)',
     border: '1px solid var(--color-border)',

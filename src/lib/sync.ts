@@ -71,3 +71,58 @@ export async function notifyStorefront(
     return { success: false, error: msg };
   }
 }
+
+export async function notifyAdminPanel(
+  paths: string[] = ['/admin/products']
+): Promise<NotifyStorefrontResult> {
+  const adminBase = (
+    process.env.ADMIN_URL ||
+    process.env.NEXT_PUBLIC_ADMIN_URL ||
+    (process.env.NODE_ENV === 'development'
+      ? 'http://localhost:3001/admin'
+      : 'https://admin-valleycentia.vercel.app/admin')
+  )
+    .replace(/\/+$/, '')
+    .replace(/\/admin$/, '');
+
+  const secret = process.env.REVALIDATE_SECRET;
+  if (!secret) {
+    const msg = '[Sync] REVALIDATE_SECRET is missing. Admin Panel cache was not notified.';
+    console.warn(msg);
+    return { success: false, error: msg };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 4000);
+    const res = await fetch(`${adminBase}/api/revalidate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-revalidate-secret': secret,
+      },
+      body: JSON.stringify({ paths }),
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+    clearTimeout(timeoutId);
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => res.statusText);
+      const msg = `[Sync] Admin Panel revalidation responded with ${res.status}: ${errText}`;
+      console.warn(msg);
+      return { success: false, error: msg };
+    }
+
+    const data = await res.json();
+    return {
+      success: true,
+      revalidatedPaths: data.revalidatedPaths,
+    };
+  } catch (err: unknown) {
+    const error = err as { name?: string; message?: string };
+    const msg = `[Sync] Could not reach Admin Panel at ${adminBase}: ${error.name === 'AbortError' ? 'Request timed out' : (error.message || String(err))}`;
+    console.warn(msg);
+    return { success: false, error: msg };
+  }
+}

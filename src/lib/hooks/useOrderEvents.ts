@@ -1,6 +1,13 @@
 'use client';
 
 import { useEffect, useRef, useState, useCallback } from 'react';
+import {
+    ORDER_ALERT_LOOP_COUNT,
+    ORDER_ALERT_MUTE_STORAGE_KEY,
+    playOrderAlertTone,
+    stopOrderAlertTone,
+    unlockOrderAlertAudio,
+} from '@/lib/orderAlertAudio';
 
 export interface OrderEventItem {
     id: string;
@@ -13,67 +20,13 @@ export interface OrderEventItem {
     read: boolean;
 }
 
-let sharedAudioCtx: AudioContext | null = null;
-
-function getSharedAudioContext(): AudioContext | null {
-    if (typeof window === 'undefined') return null;
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return null;
-    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
-        sharedAudioCtx = new AudioCtx();
-    }
-    return sharedAudioCtx;
-}
-
-// Gentle 2-tone web audio chime synthesis (no audio files needed)
-function playGentleChime() {
-    try {
-        const ctx = getSharedAudioContext();
-        if (!ctx) return;
-
-        if (ctx.state === 'suspended') {
-            ctx.resume().catch(() => {});
-        }
-
-        const now = ctx.currentTime;
-
-        // First pleasant harmonic tone (587.33 Hz - D5)
-        const osc1 = ctx.createOscillator();
-        const gain1 = ctx.createGain();
-        osc1.type = 'sine';
-        osc1.frequency.setValueAtTime(587.33, now);
-        gain1.gain.setValueAtTime(0.12, now);
-        gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
-
-        osc1.connect(gain1);
-        gain1.connect(ctx.destination);
-        osc1.start(now);
-        osc1.stop(now + 0.35);
-
-        // Second ascending harmonic tone (880 Hz - A5)
-        const osc2 = ctx.createOscillator();
-        const gain2 = ctx.createGain();
-        osc2.type = 'sine';
-        osc2.frequency.setValueAtTime(880, now + 0.12);
-        gain2.gain.setValueAtTime(0.15, now + 0.12);
-        gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
-
-        osc2.connect(gain2);
-        gain2.connect(ctx.destination);
-        osc2.start(now + 0.12);
-        osc2.stop(now + 0.55);
-    } catch {
-        // Silently catch audio context errors (e.g. strict autoplay policy)
-    }
-}
-
 export function useOrderEvents() {
     const [events, setEvents] = useState<OrderEventItem[]>([]);
     const [unreadCount, setUnreadCount] = useState<number>(0);
     const [newOrdersCount, setNewOrdersCount] = useState<number>(0);
     const [muted, setMuted] = useState<boolean>(() => {
         if (typeof window !== 'undefined') {
-            return localStorage.getItem('oms_audio_muted') === 'true';
+            return localStorage.getItem(ORDER_ALERT_MUTE_STORAGE_KEY) === 'true';
         }
         return false;
     });
@@ -91,24 +44,28 @@ export function useOrderEvents() {
     }, [muted]);
 
     const toggleMute = useCallback(() => {
-        setMuted(prev => {
-            const next = !prev;
-            if (typeof window !== 'undefined') {
-                localStorage.setItem('oms_audio_muted', String(next));
-            }
-            return next;
-        });
+        const next = !mutedRef.current;
+        mutedRef.current = next;
+        setMuted(next);
+        if (typeof window !== 'undefined') {
+            localStorage.setItem(ORDER_ALERT_MUTE_STORAGE_KEY, String(next));
+        }
+        if (next) {
+            stopOrderAlertTone();
+        }
     }, []);
 
     const markAllRead = useCallback(() => {
         setEvents(prev => prev.map(e => ({ ...e, read: true })));
         setUnreadCount(0);
+        stopOrderAlertTone();
     }, []);
 
     const clearEvents = useCallback(() => {
         setEvents([]);
         setUnreadCount(0);
         seenIdsRef.current.clear();
+        stopOrderAlertTone();
     }, []);
 
     const resetNewOrdersCount = useCallback(() => {
@@ -148,7 +105,7 @@ export function useOrderEvents() {
             if (data.type === 'new_order') {
                 setNewOrdersCount(prev => prev + 1);
                 if (!mutedRef.current) {
-                    playGentleChime();
+                    playOrderAlertTone(ORDER_ALERT_LOOP_COUNT);
                 }
             }
         },
@@ -230,10 +187,13 @@ export function useOrderEvents() {
             }
         };
 
+        const cleanupAudioUnlock = unlockOrderAlertAudio();
         document.addEventListener('visibilitychange', handleVisibilityChange);
         setupConnection();
 
         return () => {
+            cleanupAudioUnlock();
+            stopOrderAlertTone();
             document.removeEventListener('visibilitychange', handleVisibilityChange);
             if (eventSourceRef.current) {
                 eventSourceRef.current.close();

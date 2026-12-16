@@ -4,6 +4,8 @@ export interface IOmsAgent extends Document {
     userId: mongoose.Types.ObjectId;
     name: string;
     email: string;
+    username?: string | null;
+    post?: string | null;
     active: boolean;
     capacity: number;
     lastAssignedAt: Date;
@@ -31,6 +33,17 @@ const OmsAgentSchema = new Schema<IOmsAgent>(
             trim: true,
             lowercase: true,
         },
+        username: {
+            type: String,
+            default: null,
+            trim: true,
+            lowercase: true,
+        },
+        post: {
+            type: String,
+            default: null,
+            trim: true,
+        },
         active: {
             type: Boolean,
             default: true,
@@ -50,6 +63,14 @@ const OmsAgentSchema = new Schema<IOmsAgent>(
 );
 
 OmsAgentSchema.index({ active: 1, lastAssignedAt: 1 });
+
+const existingAgentModel = mongoose.models.OmsAgent as Model<IOmsAgent> | undefined;
+if (
+    existingAgentModel &&
+    (!existingAgentModel.schema.path('username') || !existingAgentModel.schema.path('post'))
+) {
+    mongoose.deleteModel('OmsAgent');
+}
 
 const OmsAgent: Model<IOmsAgent> =
     mongoose.models.OmsAgent ||

@@ -20,6 +20,12 @@ import BlockedEntity from '@/lib/models/BlockedEntity';
 import ProductCost from '@/lib/models/ProductCost';
 import CostDefaults from '@/lib/models/CostDefaults';
 import SiteSetting from '@/lib/models/SiteSetting';
+import SocialConversation from '@/lib/models/SocialConversation';
+import {
+    buildOmsAttentionAlerts,
+    computeDeliveryRate,
+    OmsDashboardOverview,
+} from '@/lib/dashboard/omsOverview';
 import {
     calculateCosting,
     perUnit,
@@ -28,6 +34,22 @@ import {
     PerUnitCalculationResult,
     ProductCostRow,
 } from '@/lib/costing/calc';
+import {
+    computeDailySalesRegisterRow,
+    computeProductProfitabilityRow,
+    computeProfitabilitySummary,
+    DailySaleInvoiceItem,
+    DailySalesRawBucket,
+    DailySalesRegisterRow,
+    DELIVERED_REVENUE_STATUSES,
+    formatVariantLabel,
+    PAID_RETURN_STATUS,
+    ProductCostProfile,
+    ProductOrderAggregateRaw,
+    ProductProfitabilityRow,
+    ProductProfitabilitySummary,
+    UNPAID_RETURN_STATUSES,
+} from '@/lib/costing/profitAnalytics';
 import { planCostDefaultsMigration } from '@/lib/costing/migrate';
 import { getMultiCourierHistory, MultiCourierReport } from '@/lib/fraud/multiCourier';
 import {
@@ -35,9 +57,10 @@ import {
     updateOrderGuardConfig,
     OrderGuardConfig,
 } from '@/lib/fraud/orderGuard';
-import { notifyStorefront } from '@/lib/sync';
+import { notifyAdminPanel, notifyStorefront } from '@/lib/sync';
 import { sanitizeNoSql } from '@/lib/sanitize';
 import { verifyAdminSession } from '@/lib/serverAuth';
+import type { StaffPermission } from '@/lib/staffPermissions';
 import { getCourierAdapter } from '@/lib/couriers';
 import { getAllCouriersAvailability, getPathaoConfig, getProviderStatus, ProviderAvailability } from '@/lib/couriers/config';
 import { pathaoAdapter } from '@/lib/couriers/pathao';
@@ -50,9 +73,14 @@ import { VALID_ORDER_TRANSITIONS } from '@/lib/constants/orderTransitions';
 import {
     updateOrderStatusInternal,
     undoOrderStatusInternal,
+    updateOrderItemsInternal,
     syncCourierStatusInternal,
     autoAssignOrdersInternal,
 } from '@/lib/db/omsInternal';
+import type {
+    EditableCatalogProduct,
+    RequestedOrderItemInput,
+} from '@/lib/orders/orderItemEditor';
 import type { StatusUndoDescriptor } from '@/lib/constants/statusUndo';
 
 // Prevent tree-shaking from removing these models so they register in Mongoose populate
@@ -76,8 +104,10 @@ const _mongooseModelRegistryGuard = [
 // AUTH GUARD HELPER FOR SERVER ACTIONS
 // ============================================================================
 
-async function verifyAdminAuth(): Promise<{ userId: string | null; name: string }> {
-    const admin = await verifyAdminSession();
+async function verifyAdminAuth(
+    requiredPermission?: StaffPermission | StaffPermission[]
+): Promise<{ userId: string | null; name: string }> {
+    const admin = await verifyAdminSession(requiredPermission);
     return { userId: admin.userId, name: admin.name };
 }
 
@@ -92,6 +122,7 @@ export interface AdminOrderItem {
     product_image: string | null;
     product_slug: string | null;
     size_label: string | null;
+    size_id?: string | null;
     sku?: string | null;
     unit_price: number;
     original_price: number | null;
@@ -155,6 +186,8 @@ export interface AdminOrderListItem {
         scheduled_at: string | null;
         note: string | null;
         status: 'pending' | 'completed' | 'cancelled';
+        kind?: 'callback' | 'reorder';
+        reorder_products?: string[];
         completed_at?: string | null;
         completed_by?: string | null;
         resolution?: string | null;
@@ -214,7 +247,7 @@ export interface GetOrdersListParams {
     page?: number;
     limit?: number;
     sort?: 'date_desc' | 'date_asc' | 'total_desc' | 'total_asc' | 'follow_up';
-    followUpFilter?: 'all' | 'queue' | 'overdue' | 'today' | 'upcoming' | 'unassigned_on_hold';
+    followUpFilter?: 'all' | 'queue' | 'overdue' | 'today' | 'upcoming' | 'reorder' | 'unassigned_on_hold';
 }
 
 export interface GetOrdersListResult {
@@ -303,6 +336,8 @@ interface RawOrderDoc {
         scheduledAt?: Date | null;
         note?: string | null;
         status?: 'pending' | 'completed' | 'cancelled';
+        kind?: 'callback' | 'reorder';
+        reorderProducts?: string[];
         completedAt?: Date | null;
         completedBy?: string | null;
         resolution?: string | null;
@@ -394,6 +429,8 @@ function mapRawOrderToListItem(o: RawOrderDoc): AdminOrderListItem {
                 scheduled_at: schedDate && !isNaN(schedDate.getTime()) ? schedDate.toISOString() : null,
                 note: o.followUp?.note || null,
                 status: st,
+                kind: o.followUp?.kind === 'reorder' ? 'reorder' : 'callback',
+                reorder_products: Array.isArray(o.followUp?.reorderProducts) ? o.followUp.reorderProducts : [],
                 completed_at: o.followUp?.completedAt ? new Date(o.followUp.completedAt).toISOString() : null,
                 completed_by: o.followUp?.completedBy || null,
                 resolution: o.followUp?.resolution || null,
@@ -413,6 +450,7 @@ function mapRawOrderToListItem(o: RawOrderDoc): AdminOrderListItem {
             product_image: item.productImage || null,
             product_slug: item.productSlug || null,
             size_label: item.sizeLabel || null,
+            size_id: item.sizeId ? String(item.sizeId) : null,
             sku: item.skuSuffix || null,
             unit_price: item.unitPrice,
             original_price: item.originalPrice || null,
@@ -437,7 +475,7 @@ function mapRawOrderToListItem(o: RawOrderDoc): AdminOrderListItem {
 }
 
 export async function getOrdersList(rawParams: GetOrdersListParams = {}): Promise<GetOrdersListResult> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:all_orders');
     await connectToDatabase();
     const params = sanitizeNoSql(rawParams);
 
@@ -507,7 +545,7 @@ export async function getOrdersList(rawParams: GetOrdersListParams = {}): Promis
         if (params.assignedTo === 'unassigned') {
             query['assignedTo.userId'] = null;
         } else if (params.assignedTo === 'me') {
-            const admin = await verifyAdminAuth();
+            const admin = await verifyAdminAuth('oms:all_orders');
             if (admin.userId && mongoose.Types.ObjectId.isValid(admin.userId)) {
                 query['assignedTo.userId'] = new mongoose.Types.ObjectId(admin.userId);
             }
@@ -564,6 +602,12 @@ export async function getOrdersList(rawParams: GetOrdersListParams = {}): Promis
                     { 'followUp.status': 'pending', 'followUp.scheduledAt': { $ne: null } },
                     { status: { $in: ['on_hold', 'scheduled'] } },
                 ],
+            });
+        } else if (params.followUpFilter === 'reorder') {
+            andGroups.push({
+                'followUp.status': 'pending',
+                'followUp.scheduledAt': { $ne: null },
+                'followUp.kind': 'reorder',
             });
         } else if (params.followUpFilter === 'unassigned_on_hold') {
             query.status = 'on_hold';
@@ -709,7 +753,7 @@ export async function getOrdersList(rawParams: GetOrdersListParams = {}): Promis
 }
 
 export async function getAdminOrders(): Promise<AdminOrderListItem[]> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:all_orders');
     const res = await getOrdersList({ limit: 100 });
     return res.rows;
 }
@@ -717,7 +761,7 @@ export async function getAdminOrders(): Promise<AdminOrderListItem[]> {
 export async function getOrderStatusCounts(
     rawFiltersWithoutStatus: Omit<GetOrdersListParams, 'status' | 'page' | 'limit' | 'sort'> = {}
 ): Promise<Record<string, number>> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:all_orders');
     await connectToDatabase();
     const params = sanitizeNoSql(rawFiltersWithoutStatus);
 
@@ -769,7 +813,7 @@ export async function getOrderStatusCounts(
         if (params.assignedTo === 'unassigned') {
             query['assignedTo.userId'] = null;
         } else if (params.assignedTo === 'me') {
-            const admin = await verifyAdminAuth();
+            const admin = await verifyAdminAuth('oms:all_orders');
             if (admin.userId && mongoose.Types.ObjectId.isValid(admin.userId)) {
                 query['assignedTo.userId'] = new mongoose.Types.ObjectId(admin.userId);
             }
@@ -826,6 +870,12 @@ export async function getOrderStatusCounts(
                     { 'followUp.status': 'pending', 'followUp.scheduledAt': { $ne: null } },
                     { status: { $in: ['on_hold', 'scheduled'] } },
                 ],
+            });
+        } else if (params.followUpFilter === 'reorder') {
+            andGroups.push({
+                'followUp.status': 'pending',
+                'followUp.scheduledAt': { $ne: null },
+                'followUp.kind': 'reorder',
             });
         } else if (params.followUpFilter === 'unassigned_on_hold') {
             query.status = 'on_hold';
@@ -907,7 +957,7 @@ export async function getOrderStatusCounts(
 }
 
 export async function getAdminOrderById(id: string): Promise<AdminOrderDetail | null> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:all_orders', 'oms:couriers', 'oms:parcel_scan']);
     await connectToDatabase();
     if (!mongoose.Types.ObjectId.isValid(id)) return null;
 
@@ -950,7 +1000,7 @@ export async function updateOrderStatus(
     note?: string,
     customChangedBy?: string
 ): Promise<{ error: string | null; undo?: StatusUndoDescriptor }> {
-    const adminInfo = await verifyAdminAuth();
+    const adminInfo = await verifyAdminAuth('oms:all_orders');
     await connectToDatabase();
 
     const changedById =
@@ -971,7 +1021,7 @@ export async function undoOrderStatus(
     previousStatus: string,
     historyEntryId?: string
 ): Promise<{ error: string | null; restoredStatus?: string }> {
-    const adminInfo = await verifyAdminAuth();
+    const adminInfo = await verifyAdminAuth('oms:all_orders');
     await connectToDatabase();
 
     return undoOrderStatusInternal(
@@ -988,7 +1038,7 @@ export async function undoOrderStatus(
 }
 
 export async function updateOrderPaymentStatus(id: string, paymentStatus: string): Promise<{ error: string | null }> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:all_orders');
     await connectToDatabase();
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
@@ -1055,7 +1105,7 @@ export async function updateOrderTracking(
     id: string,
     data: { trackingNumber: string; trackingUrl?: string; estimatedDelivery?: string }
 ): Promise<{ error: string | null }> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:all_orders', 'oms:couriers']);
     await connectToDatabase();
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
@@ -1118,7 +1168,7 @@ export async function bulkUpdateStatus(
     status: string,
     note?: string
 ): Promise<BulkOperationResult> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:all_orders');
     const result: BulkOperationResult = { successful: [], failed: [], undoItems: [] };
 
     for (const id of ids) {
@@ -1149,7 +1199,7 @@ export async function bulkUndoOrderStatus(
         historyEntryId?: string;
     }>
 ): Promise<{ restored: string[]; failed: { id: string; error: string }[] }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:all_orders');
     await connectToDatabase();
 
     const restored: string[] = [];
@@ -1191,7 +1241,7 @@ export async function bulkAssign(
     staffName: string | null
 ): Promise<BulkOperationResult> {
     await connectToDatabase();
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:assign_orders');
     const result: BulkOperationResult = { successful: [], failed: [] };
 
     for (const id of ids) {
@@ -1233,7 +1283,7 @@ export async function bulkAssign(
 
 export async function bulkSoftDelete(ids: string[]): Promise<BulkOperationResult> {
     await connectToDatabase();
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('orders:delete');
     const result: BulkOperationResult = { successful: [], failed: [] };
 
     for (const id of ids) {
@@ -1267,7 +1317,7 @@ export async function bulkSoftDelete(ids: string[]): Promise<BulkOperationResult
 }
 
 export async function getOrdersForPrint(ids: string[]): Promise<AdminOrderDetail[]> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:all_orders', 'oms:couriers', 'oms:parcel_scan']);
     await connectToDatabase();
     const validIds = ids.filter(id => mongoose.Types.ObjectId.isValid(id));
     if (validIds.length === 0) return [];
@@ -1312,18 +1362,26 @@ interface RawUserDoc {
 }
 
 export async function getAdminStaffList(): Promise<{ id: string; name: string; email: string }[]> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:all_orders', 'oms:assign_orders']);
     await connectToDatabase();
     try {
-        const users = await User.find({ role: { $in: ['admin', 'superadmin'] }, status: { $ne: 'suspended' } })
-            .select('_id fullName displayName email')
+        const users = await User.find({ role: { $in: ['admin', 'superadmin', 'staff'] }, status: { $ne: 'suspended' } })
+            .select('_id fullName displayName email username employeeProfile role')
             .lean();
-        const rawUsers = users as unknown as RawUserDoc[];
-        return rawUsers.map(u => ({
-            id: String(u._id),
-            name: u.fullName || u.displayName || u.email.split('@')[0],
-            email: u.email,
-        }));
+        const rawUsers = users as unknown as (RawUserDoc & {
+            username?: string | null;
+            role?: string;
+            employeeProfile?: { post?: string | null } | null;
+        })[];
+        return rawUsers.map(u => {
+            const baseName = u.fullName || u.displayName || u.username || u.email.split('@')[0];
+            const post = u.employeeProfile?.post;
+            return {
+                id: String(u._id),
+                name: post ? `${baseName} (${post})` : baseName,
+                email: u.email,
+            };
+        });
     } catch (err) {
         console.error('Error fetching admin staff list:', err);
         return [];
@@ -1340,7 +1398,7 @@ interface RawProductDoc {
 }
 
 export async function getAllProductsSummary(): Promise<{ id: string; name: string; sku: string; price: number }[]> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:all_orders', 'oms:social_orders', 'oms:cost_calculator']);
     await connectToDatabase();
     try {
         const products = await Product.find({ isActive: true, isDeleted: { $ne: true } })
@@ -1380,7 +1438,7 @@ export async function createManualOrder(payload: {
         quantity: number;
     }[];
 }): Promise<{ orderId?: string; error?: string }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth(['oms:all_orders', 'oms:social_orders']);
     await connectToDatabase();
 
     try {
@@ -1593,7 +1651,7 @@ export async function createManualOrder(payload: {
 // ============================================================================
 
 export async function getAdminOrderStats(): Promise<AdminOrderStats> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:dashboard', 'oms:all_orders']);
     await connectToDatabase();
     try {
         const allOrders = await Order.find({ isDeleted: { $ne: true } }).lean();
@@ -1631,6 +1689,416 @@ export async function getAdminOrderStats(): Promise<AdminOrderStats> {
             deliveredOrders: 0,
         };
     }
+}
+
+export async function getOmsDashboardOverview(): Promise<OmsDashboardOverview> {
+    await verifyAdminAuth(['oms:dashboard', 'oms:all_orders']);
+    await connectToDatabase();
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const dhakaFormatter = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Dhaka',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+    });
+    const todayIso = dhakaFormatter.format(now);
+
+    const offsetMs = 6 * 60 * 60 * 1000;
+    const nowShifted = new Date(nowMs + offsetMs);
+    const utcMidnightShifted = Date.UTC(
+        nowShifted.getUTCFullYear(),
+        nowShifted.getUTCMonth(),
+        nowShifted.getUTCDate()
+    );
+    const dhakaStartOfDay = new Date(utcMidnightShifted - offsetMs);
+
+    const [
+        rawOrderDocs,
+        rawSocialDocs,
+        rawProductDocs,
+        rawProductCostDocs,
+        costDefaults,
+        rawBlockedDocs,
+        rawRiskDocs,
+        rawCartDocs,
+        rawTemplateDocs,
+        notifLogAgg,
+    ] = await Promise.all([
+        Order.find({ isDeleted: { $ne: true } })
+            .select('_id orderNumber status subtotal discountAmount total shippingName shippingCity shippingPhone orderItems courier followUp statusHistory assignedTo deliveredAt createdAt updatedAt')
+            .sort({ createdAt: -1 })
+            .lean(),
+        SocialConversation.find().select('channel status').lean(),
+        Product.find({ isDeleted: { $ne: true }, isActive: { $ne: false } })
+            .select('name basePrice costPrice sizes')
+            .lean(),
+        ProductCost.find().select('productId purchasePrice').lean(),
+        getCostDefaults(),
+        BlockedEntity.find({ isActive: true }).select('hitCount').lean(),
+        CustomerRisk.find().select('band').lean(),
+        CartItem.find()
+            .populate('productId', 'basePrice sizes')
+            .select('userId productId sizeId quantity')
+            .lean(),
+        NotificationTemplate.find().select('enabled').lean(),
+        NotificationLog.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
+    ]);
+
+    const rawOrders = rawOrderDocs as unknown as RawOrderDoc[];
+    const socialDocs = rawSocialDocs as unknown as Array<{ channel?: string; status?: string }>;
+    const productDocs = rawProductDocs as unknown as Array<{
+        _id: unknown;
+        name?: string;
+        basePrice?: number;
+        costPrice?: number | null;
+        sizes?: Array<{ _id?: unknown; price?: number; costPrice?: number | null; isActive?: boolean }>;
+    }>;
+    const productCostDocs = rawProductCostDocs as unknown as Array<{
+        productId?: unknown;
+        purchasePrice?: number | null;
+    }>;
+    const blockedDocs = rawBlockedDocs as unknown as Array<{ hitCount?: number }>;
+    const riskDocs = rawRiskDocs as unknown as Array<{ band?: string }>;
+    const cartDocs = rawCartDocs as unknown as RawCartItemDoc[];
+    const templateDocs = rawTemplateDocs as unknown as Array<{ enabled?: boolean }>;
+    const notifAggRows = notifLogAgg as unknown as Array<{ _id: string; count: number }>;
+
+    const pipelineStatuses = new Set([
+        'pending',
+        'confirmed',
+        'processing',
+        'shipped',
+        'in_transit',
+        'on_hold',
+        'scheduled',
+        'courier_hold',
+        'partial_delivered',
+    ]);
+    const unpaidReturnStatuses = new Set([
+        'partial_return',
+        'returning',
+        'returned',
+        'return_received',
+        'return_missing',
+        'refunded',
+    ]);
+
+    let actualDeliveredSales = 0;
+    let pipelineValue = 0;
+    let todayDeliveredSales = 0;
+    let todayDeliveredOrders = 0;
+    let unitsSold = 0;
+
+    let pending = 0;
+    let confirmed = 0;
+    let processing = 0;
+    let shipped = 0;
+    let delivered = 0;
+    let returned = 0;
+    let paidReturn = 0;
+    let cancelled = 0;
+    let unassigned = 0;
+    let overdueFollowUps = 0;
+    let onHoldOrders = 0;
+
+    let totalBooked = 0;
+    let inTransit = 0;
+    let pathaoCount = 0;
+    let steadfastCount = 0;
+    let otherCourierCount = 0;
+    let needsReviewCount = 0;
+    let scannedToday = 0;
+
+    const prodSalesMap: Record<string, { name: string; revenue: number }> = {};
+    const districtSalesMap: Record<string, number> = {};
+
+    for (const o of rawOrders) {
+        const status = (o.status || 'pending').toLowerCase();
+        const isMockOrSandbox = o.courier?.environment === 'sandbox' || o.courier?.environment === 'mock';
+        const netOrderSales = Math.max(
+            0,
+            (Number(o.subtotal) || Number(o.total) || 0) - (Number(o.discountAmount) || 0)
+        );
+        const orderTotal = Number(o.total) || 0;
+
+        if (status === 'pending') pending += 1;
+        else if (status === 'confirmed') confirmed += 1;
+        else if (status === 'processing') processing += 1;
+        else if (status === 'shipped' || status === 'in_transit') shipped += 1;
+        else if (status === 'delivered') delivered += 1;
+        else if (status === 'paid_return') paidReturn += 1;
+        else if (unpaidReturnStatuses.has(status)) returned += 1;
+        else if (status === 'cancelled' || status === 'failed') cancelled += 1;
+        if (status === 'on_hold') onHoldOrders += 1;
+
+        if (!o.assignedTo?.userId && !['delivered', 'cancelled', 'failed', 'returned', 'paid_return', 'refunded'].includes(status)) {
+            unassigned += 1;
+        }
+        if (
+            o.followUp?.status === 'pending' &&
+            o.followUp?.scheduledAt &&
+            new Date(o.followUp.scheduledAt).getTime() < nowMs
+        ) {
+            overdueFollowUps += 1;
+        }
+
+        if (
+            (status === 'shipped' || status === 'in_transit') &&
+            o.updatedAt &&
+            new Date(o.updatedAt).getTime() >= dhakaStartOfDay.getTime()
+        ) {
+            const rawCourierStatus = String(
+                (o.courier as { rawStatus?: string | null } | null)?.rawStatus || ''
+            );
+            const hasHandoverScanNote = (o.statusHistory || []).some((h) =>
+                /Handover.*scan/i.test(String(h?.note || ''))
+            );
+            if (/Scan/i.test(rawCourierStatus) || hasHandoverScanNote) {
+                scannedToday += 1;
+            }
+        }
+
+        if (isMockOrSandbox) {
+            continue;
+        }
+
+        if (pipelineStatuses.has(status)) {
+            pipelineValue += orderTotal;
+        }
+
+        if (o.courier?.consignmentId) {
+            totalBooked += 1;
+            if (status === 'shipped' || status === 'in_transit') {
+                inTransit += 1;
+            }
+            const prov = String(o.courier.provider || '').toLowerCase();
+            if (prov === 'pathao') pathaoCount += 1;
+            else if (prov === 'steadfast') steadfastCount += 1;
+            else if (prov) otherCourierCount += 1;
+            if (o.courier.needsReview) needsReviewCount += 1;
+        }
+
+        if (status === 'delivered') {
+            actualDeliveredSales += netOrderSales;
+            const saleDateRaw = o.deliveredAt || o.createdAt;
+            if (saleDateRaw) {
+                const saleDate = new Date(saleDateRaw);
+                if (!Number.isNaN(saleDate.getTime()) && dhakaFormatter.format(saleDate) === todayIso) {
+                    todayDeliveredSales += netOrderSales;
+                    todayDeliveredOrders += 1;
+                }
+            }
+
+            const rawCity = o.shippingCity ? o.shippingCity.trim() : 'Unknown';
+            const normCity = rawCity.charAt(0).toUpperCase() + rawCity.slice(1).toLowerCase();
+            districtSalesMap[normCity] = (districtSalesMap[normCity] || 0) + netOrderSales;
+
+            const items = o.orderItems || [];
+            const orderSub = Number(o.subtotal) || 0;
+            const disc = Number(o.discountAmount) || 0;
+            for (const item of items) {
+                const qty = Number(item.quantity) || 0;
+                unitsSold += qty;
+                const lineGross = Number(item.totalPrice) || (Number(item.unitPrice) || 0) * qty;
+                const share = orderSub > 0 ? lineGross / orderSub : (items.length > 0 ? 1 / items.length : 1);
+                const itemNet = Math.max(0, lineGross - disc * share);
+                const pId = String(item.productId || item.productName || 'unknown');
+                if (!prodSalesMap[pId]) {
+                    prodSalesMap[pId] = { name: item.productName || 'Unnamed Product', revenue: 0 };
+                }
+                prodSalesMap[pId].revenue += itemNet;
+            }
+        }
+    }
+
+    const topProdEntry = Object.values(prodSalesMap).sort((a, b) => b.revenue - a.revenue)[0] || null;
+    const topDistEntry = Object.entries(districtSalesMap).sort((a, b) => b[1] - a[1])[0] || null;
+
+    // Social AI Orders stats
+    let readyForReview = 0;
+    let collecting = 0;
+    let ordersCreated = 0;
+    let whatsappCount = 0;
+    let messengerCount = 0;
+    let instagramCount = 0;
+    for (const sc of socialDocs) {
+        if (sc.status === 'ready_for_review') readyForReview += 1;
+        else if (sc.status === 'collecting') collecting += 1;
+        else if (sc.status === 'order_created') ordersCreated += 1;
+
+        if (sc.channel === 'whatsapp') whatsappCount += 1;
+        else if (sc.channel === 'messenger') messengerCount += 1;
+        else if (sc.channel === 'instagram') instagramCount += 1;
+    }
+
+    // Cost Calculator catalog variant coverage
+    const productCostMap = new Map(
+        productCostDocs.map((pc) => [String(pc.productId), Number(pc.purchasePrice) || 0])
+    );
+    let totalVariants = 0;
+    let costedVariants = 0;
+    let missingCostVariants = 0;
+    for (const p of productDocs) {
+        const pid = String(p._id);
+        const pcPrice = productCostMap.get(pid) || 0;
+        const baseCostPrice = Number(p.costPrice) || 0;
+        const activeSizes = (p.sizes || []).filter((s) => s && s.isActive !== false);
+        if (activeSizes.length === 0) {
+            totalVariants += 1;
+            if (pcPrice > 0 || baseCostPrice > 0) costedVariants += 1;
+            else missingCostVariants += 1;
+        } else {
+            for (const s of activeSizes) {
+                totalVariants += 1;
+                const sizeCost = Number(s.costPrice) || 0;
+                if (sizeCost > 0 || pcPrice > 0 || baseCostPrice > 0) costedVariants += 1;
+                else missingCostVariants += 1;
+            }
+        }
+    }
+
+    // Order Guard stats
+    const activeBlockedCount = blockedDocs.length;
+    const totalBlockHits = blockedDocs.reduce((sum, b) => sum + (Number(b.hitCount) || 0), 0);
+    let highRiskCustomers = 0;
+    let mediumRiskCustomers = 0;
+    for (const r of riskDocs) {
+        if (r.band === 'high') highRiskCustomers += 1;
+        else if (r.band === 'medium') mediumRiskCustomers += 1;
+    }
+
+    // Incomplete Carts stats
+    const cartUserIds = new Set<string>();
+    let totalItemsInCarts = 0;
+    let potentialRevenue = 0;
+    for (const ci of cartDocs) {
+        if (!ci.userId || !ci.productId) continue;
+        cartUserIds.add(String(ci.userId));
+        const qty = Number(ci.quantity) || 0;
+        totalItemsInCarts += qty;
+        const prod = ci.productId;
+        let unitPrice = Number(prod.basePrice) || 0;
+        if (ci.sizeId && Array.isArray(prod.sizes)) {
+            const matched = prod.sizes.find((s) => String(s._id) === String(ci.sizeId));
+            if (matched) unitPrice = Number(matched.price) || unitPrice;
+        }
+        potentialRevenue += unitPrice * qty;
+    }
+
+    // Notifications stats
+    const activeTemplates = templateDocs.filter((t) => t.enabled !== false).length;
+    const totalTemplates = templateDocs.length;
+    const notifCountMap = new Map(notifAggRows.map((row) => [row._id, Number(row.count) || 0]));
+
+    const sections = {
+        orders: {
+            total: rawOrders.length,
+            pending,
+            confirmed,
+            processing,
+            shipped,
+            delivered,
+            returned,
+            paidReturn,
+            cancelled,
+            unassigned,
+            overdueFollowUps,
+        },
+        salesReports: {
+            deliveredSales: Math.round(actualDeliveredSales * 100) / 100,
+            deliveredOrders: delivered,
+            unitsSold,
+            todayDeliveredSales: Math.round(todayDeliveredSales * 100) / 100,
+            todayDeliveredOrders,
+            topProductName: topProdEntry ? topProdEntry.name : null,
+            topProductRevenue: topProdEntry ? Math.round(topProdEntry.revenue * 100) / 100 : 0,
+            topDistrictName: topDistEntry ? topDistEntry[0] : null,
+            topDistrictRevenue: topDistEntry ? Math.round(topDistEntry[1] * 100) / 100 : 0,
+        },
+        couriers: {
+            totalBooked,
+            inTransit,
+            pathaoCount,
+            steadfastCount,
+            otherCourierCount,
+            needsReviewCount,
+            paidReturnsCount: paidReturn,
+            unpaidReturnsCount: returned,
+        },
+        parcelScan: {
+            processingLeftToScan: processing,
+            scannedToday,
+        },
+        socialOrders: {
+            totalConversations: socialDocs.length,
+            readyForReview,
+            collecting,
+            ordersCreated,
+            whatsappCount,
+            messengerCount,
+            instagramCount,
+        },
+        costCalculator: {
+            totalProducts: productDocs.length,
+            totalVariants,
+            costedVariants,
+            missingCostVariants,
+            dispatchPointsCount: costDefaults.dispatchPoints.length,
+            defaultVatPercent: costDefaults.vatPercent,
+            defaultTaxPercent: costDefaults.taxPercent,
+        },
+        orderGuard: {
+            activeBlockedCount,
+            totalBlockHits,
+            highRiskCustomers,
+            mediumRiskCustomers,
+            onHoldOrders,
+        },
+        incompleteCarts: {
+            abandonedCartsCount: cartUserIds.size,
+            totalItemsInCarts,
+            potentialRevenue: Math.round(potentialRevenue * 100) / 100,
+        },
+        notifications: {
+            totalTemplates,
+            activeTemplates,
+            disabledTemplates: Math.max(0, totalTemplates - activeTemplates),
+            sentCount: notifCountMap.get('sent') || 0,
+            failedCount: notifCountMap.get('failed') || 0,
+            queuedCount: notifCountMap.get('queued') || 0,
+        },
+    };
+
+    const deliveryRate = computeDeliveryRate(delivered, returned + paidReturn);
+    const recentOrders = rawOrders.slice(0, 5).map((o) => ({
+        id: String(o._id),
+        orderNumber: o.orderNumber || '',
+        customerName: o.shippingName || 'Customer',
+        city: o.shippingCity || '—',
+        status: o.status || 'pending',
+        total: Number(o.total) || 0,
+        createdAt: o.createdAt ? new Date(o.createdAt).toISOString() : now.toISOString(),
+    }));
+
+    return {
+        generatedAt: now.toISOString(),
+        kpis: {
+            actualDeliveredSales: sections.salesReports.deliveredSales,
+            pipelineValue: Math.round(pipelineValue * 100) / 100,
+            totalOrders: rawOrders.length,
+            deliveredOrders: delivered,
+            pendingOrders: pending,
+            returnedOrders: returned + paidReturn,
+            deliveryRate,
+            todayDeliveredSales: sections.salesReports.todayDeliveredSales,
+            todayDeliveredOrders,
+        },
+        ...sections,
+        recentOrders,
+        alerts: buildOmsAttentionAlerts(sections),
+    };
 }
 
 export interface IncompleteCartItem {
@@ -1675,7 +2143,7 @@ interface RawCartUserDoc {
 }
 
 export async function getIncompleteCarts(): Promise<IncompleteCart[]> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:incomplete_carts');
     await connectToDatabase();
     try {
         // CartItem.userId is stored as a string (Clerk ID or ObjectId string), not an ObjectId ref
@@ -1780,6 +2248,7 @@ export async function getIncompleteCarts(): Promise<IncompleteCart[]> {
 }
 
 export interface DailySalesData {
+    isoDate?: string;
     date: string;
     revenue: number;
     count: number;
@@ -1797,107 +2266,169 @@ export interface StatusReportData {
     count: number;
 }
 
+export interface ProductSalesData {
+    productId: string;
+    productName: string;
+    revenue: number;
+    units: number;
+    orderCount: number;
+}
+
 export interface SalesAnalyticsReport {
     dailySales: DailySalesData[];
+    allDailySales: Array<{ isoDate: string; date: string; revenue: number; count: number }>;
+    todayIsoDate: string;
     districtSales: DistrictSalesData[];
+    productSales: ProductSalesData[];
     statusReport: StatusReportData[];
 }
 
 export async function getAdminSalesAnalytics(): Promise<SalesAnalyticsReport> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:sales_reports');
     await connectToDatabase();
     try {
         const allOrders = await Order.find({ isDeleted: { $ne: true } }).lean();
         const rawOrders = allOrders as unknown as RawOrderDoc[];
 
-        const nonRevenueStatuses = new Set([
-            'cancelled',
-            'incomplete',
-            'refunded',
+        const dhakaFormatter = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Dhaka',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        });
+        const toIsoDateKey = (dt: Date) => dhakaFormatter.format(dt);
+
+        const todayIsoDate = toIsoDateKey(new Date());
+        const dailyMap: Record<string, { label: string; revenue: number; count: number }> = {};
+        const anchorNoon = new Date(`${todayIsoDate}T12:00:00Z`);
+        for (let i = 14; i >= 0; i--) {
+            const d = new Date(anchorNoon.getTime() - i * 86_400_000);
+            const isoKey = d.toISOString().slice(0, 10);
+            const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+            dailyMap[isoKey] = { label, revenue: 0, count: 0 };
+        }
+        const allDaysMap: Record<string, { isoDate: string; date: string; revenue: number; count: number }> = {};
+
+        const districtMap: Record<string, { revenue: number; count: number }> = {};
+        const productMap: Record<string, { productId: string; productName: string; revenue: number; units: number; orderIds: Set<string> }> = {};
+
+        const statusMap: Record<string, { revenue: number; count: number }> = {
+            delivered: { revenue: 0, count: 0 },
+            pipeline: { revenue: 0, count: 0 },
+            returned: { revenue: 0, count: 0 },
+            cancelled: { revenue: 0, count: 0 },
+        };
+
+        const pipelineStatuses = new Set([
+            'pending',
+            'confirmed',
+            'processing',
+            'shipped',
+            'in_transit',
+            'on_hold',
+            'scheduled',
+            'courier_hold',
+            'partial_delivered',
+        ]);
+        const returnedStatuses = new Set([
+            'partial_return',
+            'paid_return',
+            'returning',
             'returned',
             'return_received',
             'return_missing',
-            'returning',
-            'partial_return',
-            'paid_return',
-            'failed',
+            'refunded',
         ]);
-        const toIsoDateKey = (dt: Date) =>
-            `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-
-        const dailyMap: Record<string, { label: string; revenue: number; count: number }> = {};
-        const today = new Date();
-        for (let i = 14; i >= 0; i--) {
-            const d = new Date(today);
-            d.setDate(today.getDate() - i);
-            const isoKey = toIsoDateKey(d);
-            const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-            dailyMap[isoKey] = { label, revenue: 0, count: 0 };
-        }
-
-        const districtMap: Record<string, { revenue: number; count: number }> = {};
-
-        const statusMap: Record<string, { revenue: number; count: number }> = {
-            'confirmed': { revenue: 0, count: 0 },
-            'cancelled': { revenue: 0, count: 0 },
-            'returned': { revenue: 0, count: 0 },
-            'pending': { revenue: 0, count: 0 },
-            'other': { revenue: 0, count: 0 },
-        };
 
         for (const o of rawOrders) {
             const isMockOrSandboxCourier = o.courier?.environment === 'sandbox' || o.courier?.environment === 'mock';
-            const revenue = o.total || 0;
-            const status = (o.status || 'pending').toLowerCase();
-            const isRealRevenue = !nonRevenueStatuses.has(status) && !isMockOrSandboxCourier;
-            const date = o.createdAt ? new Date(o.createdAt) : null;
-
-            if (date && !Number.isNaN(date.getTime())) {
-                const isoKey = toIsoDateKey(date);
-                // Exclude non-revenue statuses and mock/sandbox shipments from real revenue metrics
-                if (dailyMap[isoKey] !== undefined && isRealRevenue) {
-                    dailyMap[isoKey].revenue += revenue;
-                    dailyMap[isoKey].count += 1;
-                }
+            if (isMockOrSandboxCourier) {
+                continue;
             }
 
-            if (isRealRevenue) {
+            const status = (o.status || 'pending').toLowerCase();
+            // Strictly realized sales: only orders actually marked 'delivered'
+            const isActualDeliveredSale = status === 'delivered';
+            const netOrderSales = Math.max(0, (Number(o.subtotal) || Number(o.total) || 0) - (Number(o.discountAmount) || 0));
+            const revenue = Number(o.total) || 0;
+            const saleDateRaw = o.deliveredAt || o.createdAt;
+            const saleDate = saleDateRaw ? new Date(saleDateRaw) : null;
+
+            if (isActualDeliveredSale && saleDate && !Number.isNaN(saleDate.getTime())) {
+                const isoKey = toIsoDateKey(saleDate);
+                if (dailyMap[isoKey] !== undefined) {
+                    dailyMap[isoKey].revenue += netOrderSales;
+                    dailyMap[isoKey].count += 1;
+                }
+                if (!allDaysMap[isoKey]) {
+                    const label = new Date(`${isoKey}T12:00:00Z`).toLocaleDateString('en-US', {
+                        month: 'short',
+                        day: 'numeric',
+                        timeZone: 'UTC',
+                    });
+                    allDaysMap[isoKey] = { isoDate: isoKey, date: label, revenue: 0, count: 0 };
+                }
+                allDaysMap[isoKey].revenue += netOrderSales;
+                allDaysMap[isoKey].count += 1;
+            }
+
+            if (isActualDeliveredSale) {
                 const district = o.shippingCity ? o.shippingCity.trim() : 'Unknown';
                 const capitalizedDistrict = district.charAt(0).toUpperCase() + district.slice(1).toLowerCase();
                 if (!districtMap[capitalizedDistrict]) {
                     districtMap[capitalizedDistrict] = { revenue: 0, count: 0 };
                 }
-                districtMap[capitalizedDistrict].revenue += revenue;
+                districtMap[capitalizedDistrict].revenue += netOrderSales;
                 districtMap[capitalizedDistrict].count += 1;
+
+                const items = o.orderItems || [];
+                const orderSubtotal = Number(o.subtotal) || 0;
+                const discountAmount = Number(o.discountAmount) || 0;
+                const itemCount = items.length;
+                for (const item of items) {
+                    const qty = Number(item.quantity) || 0;
+                    const lineGross = Number(item.totalPrice) || (Number(item.unitPrice) || 0) * qty;
+                    const itemShare = orderSubtotal > 0 ? lineGross / orderSubtotal : (itemCount > 0 ? 1 / itemCount : 1);
+                    const itemNetSales = Math.max(0, lineGross - discountAmount * itemShare);
+                    const pKey = String(item.productId || item.productName || 'unknown');
+                    if (!productMap[pKey]) {
+                        productMap[pKey] = {
+                            productId: pKey,
+                            productName: item.productName || 'Unnamed Product',
+                            revenue: 0,
+                            units: 0,
+                            orderIds: new Set<string>(),
+                        };
+                    }
+                    productMap[pKey].revenue += itemNetSales;
+                    productMap[pKey].units += qty;
+                    productMap[pKey].orderIds.add(String(o._id));
+                }
             }
 
-            if (isMockOrSandboxCourier) {
-                // Do not count mock/sandbox shipments as fulfilled
-                statusMap['other'].revenue += revenue;
-                statusMap['other'].count += 1;
-            } else if (status === 'confirmed' || status === 'delivered' || status === 'processing' || status === 'shipped' || status === 'in_transit') {
-                statusMap['confirmed'].revenue += revenue;
-                statusMap['confirmed'].count += 1;
-            } else if (status === 'cancelled') {
-                statusMap['cancelled'].revenue += revenue;
-                statusMap['cancelled'].count += 1;
-            } else if (status === 'partial_return' || status === 'paid_return' || status === 'returning' || status === 'returned' || status === 'return_received' || status === 'return_missing' || status === 'refunded') {
-                statusMap['returned'].revenue += revenue;
-                statusMap['returned'].count += 1;
-            } else if (status === 'pending') {
-                statusMap['pending'].revenue += revenue;
-                statusMap['pending'].count += 1;
-            } else {
-                statusMap['other'].revenue += revenue;
-                statusMap['other'].count += 1;
+            if (isActualDeliveredSale) {
+                statusMap.delivered.revenue += netOrderSales;
+                statusMap.delivered.count += 1;
+            } else if (pipelineStatuses.has(status)) {
+                statusMap.pipeline.revenue += revenue;
+                statusMap.pipeline.count += 1;
+            } else if (returnedStatuses.has(status)) {
+                statusMap.returned.revenue += revenue;
+                statusMap.returned.count += 1;
+            } else if (status === 'cancelled' || status === 'failed') {
+                statusMap.cancelled.revenue += revenue;
+                statusMap.cancelled.count += 1;
             }
         }
 
         const dailySales = Object.keys(dailyMap).map(isoKey => ({
+            isoDate: isoKey,
             date: dailyMap[isoKey].label,
             revenue: dailyMap[isoKey].revenue,
             count: dailyMap[isoKey].count,
         }));
+
+        const allDailySales = Object.values(allDaysMap).sort((a, b) => a.isoDate.localeCompare(b.isoDate));
 
         const districtSales = Object.keys(districtMap).map(district => ({
             district,
@@ -1905,30 +2436,61 @@ export async function getAdminSalesAnalytics(): Promise<SalesAnalyticsReport> {
             count: districtMap[district].count,
         })).sort((a, b) => b.revenue - a.revenue).slice(0, 8);
 
-        const statusReport = Object.keys(statusMap).map(status => {
-            let label = 'Other';
-            if (status === 'confirmed') label = 'Confirmed / Fulfilled';
-            else if (status === 'cancelled') label = 'Cancelled';
-            else if (status === 'returned') label = 'Returned / Partial Return';
-            else if (status === 'pending') label = 'Pending Approval';
+        const productSales: ProductSalesData[] = Object.values(productMap)
+            .map((entry) => ({
+                productId: entry.productId,
+                productName: entry.productName,
+                revenue: Math.round(entry.revenue * 100) / 100,
+                units: entry.units,
+                orderCount: entry.orderIds.size,
+            }))
+            .sort((a, b) => b.revenue - a.revenue);
 
-            return {
-                status: label,
-                revenue: statusMap[status].revenue,
-                count: statusMap[status].count,
-            };
-        });
+        const statusReport = [
+            {
+                status: 'Delivered (Actual Sales)',
+                revenue: statusMap.delivered.revenue,
+                count: statusMap.delivered.count,
+            },
+            {
+                status: 'In Pipeline (Not Yet Delivered)',
+                revenue: statusMap.pipeline.revenue,
+                count: statusMap.pipeline.count,
+            },
+            {
+                status: 'Returned / Refunded',
+                revenue: statusMap.returned.revenue,
+                count: statusMap.returned.count,
+            },
+            {
+                status: 'Cancelled / Failed',
+                revenue: statusMap.cancelled.revenue,
+                count: statusMap.cancelled.count,
+            },
+        ];
 
         return {
             dailySales,
+            allDailySales,
+            todayIsoDate,
             districtSales,
+            productSales,
             statusReport,
         };
     } catch (err) {
         console.error('Error calculating sales analytics:', err);
+        const fallbackToday = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Dhaka',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        }).format(new Date());
         return {
             dailySales: [],
+            allDailySales: [],
+            todayIsoDate: fallbackToday,
             districtSales: [],
+            productSales: [],
             statusReport: [],
         };
     }
@@ -1998,7 +2560,7 @@ export interface AdminCourierEventItem {
 export async function getCourierAvailability(): Promise<
     Record<CourierProvider, ProviderAvailability>
 > {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:couriers', 'oms:all_orders']);
     return getAllCouriersAvailability();
 }
 
@@ -2009,7 +2571,7 @@ export async function resolvePathaoLocations(): Promise<{
     cities: Array<{ city_id: number; city_name: string }>;
     zones: Record<number, Array<{ zone_id: number; zone_name: string; city_id: number }>>;
 }> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:couriers', 'oms:all_orders']);
     const config = getPathaoConfig();
     return await pathaoAdapter.getCitiesAndZones(config);
 }
@@ -2024,7 +2586,7 @@ export async function bookCourier(
     options?: CourierBookingOptions
 ): Promise<{ success: boolean; consignmentId?: string; trackingUrl?: string | null; error?: string }> {
     await connectToDatabase();
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth(['oms:couriers', 'oms:all_orders']);
     const sanitizedId = sanitizeNoSql(orderId);
 
     if (!mongoose.Types.ObjectId.isValid(sanitizedId)) {
@@ -2258,7 +2820,7 @@ export async function bulkBookCourier(
     provider: CourierProvider,
     options?: CourierBookingOptions
 ): Promise<BulkBookingResult> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:couriers', 'oms:all_orders']);
     await connectToDatabase();
 
     const results: BulkBookingResultItem[] = [];
@@ -2323,7 +2885,7 @@ export async function oneClickPathaoBookAction(orderId: string): Promise<{
     trackingUrl?: string | null;
     error?: string;
 }> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:couriers', 'oms:all_orders']);
     return bookCourier(orderId, 'pathao');
 }
 
@@ -2331,7 +2893,7 @@ export async function oneClickPathaoBookAction(orderId: string): Promise<{
  * Synchronizes courier status for a given set of orders with external APIs
  */
 export async function syncCourierStatus(orderIds: string[]): Promise<CourierSyncResult> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:couriers', 'oms:all_orders']);
     return syncCourierStatusInternal(orderIds);
 }
 
@@ -2345,7 +2907,7 @@ export async function recomputeOrderFraudScore(orderId: string): Promise<{
     factors: Array<{ factor: string; points: number; description: string }>;
     error?: string;
 }> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:guard', 'oms:all_orders']);
     await connectToDatabase();
 
     if (!mongoose.Types.ObjectId.isValid(orderId)) {
@@ -2376,7 +2938,7 @@ export async function recomputeOrderFraudScore(orderId: string): Promise<{
  * Bulk recomputes fraud scores for selected orders
  */
 export async function bulkRecomputeFraudScores(orderIds: string[]): Promise<{ count: number }> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:guard', 'oms:all_orders']);
     await connectToDatabase();
 
     let count = 0;
@@ -2397,7 +2959,7 @@ export async function bulkRecomputeFraudScores(orderIds: string[]): Promise<{ co
  * Retrieves courier event timeline for order details page
  */
 export async function getCourierEventsForOrder(orderId: string): Promise<AdminCourierEventItem[]> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:couriers', 'oms:all_orders']);
     await connectToDatabase();
     if (!mongoose.Types.ObjectId.isValid(orderId)) return [];
 
@@ -2441,6 +3003,9 @@ export interface OmsAgentDto {
     userId: string;
     name: string;
     email: string;
+    username?: string | null;
+    post?: string | null;
+    role?: string | null;
     active: boolean;
     capacity: number;
     openOrdersCount: number;
@@ -2449,10 +3014,19 @@ export interface OmsAgentDto {
 
 export async function getOmsAgents(): Promise<OmsAgentDto[]> {
     await connectToDatabase();
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:assign_orders', 'oms:all_orders']);
 
     const agents = await OmsAgent.find().sort({ name: 1 }).lean();
     const openStatuses = ['pending', 'incomplete', 'on_hold', 'scheduled', 'confirmed', 'processing'];
+    const agentUserIds = agents.map((a) => a.userId);
+    const linkedUsers = agentUserIds.length > 0
+        ? await User.find({ _id: { $in: agentUserIds } })
+            .select('_id role username employeeProfile status')
+            .lean()
+        : [];
+    const userMap = new Map(
+        linkedUsers.map((u) => [String(u._id), u as unknown as { role?: string; username?: string | null; status?: string; employeeProfile?: { post?: string | null } | null }])
+    );
 
     const list: OmsAgentDto[] = [];
     for (const ag of agents) {
@@ -2461,12 +3035,19 @@ export async function getOmsAgents(): Promise<OmsAgentDto[]> {
             'assignedTo.userId': ag.userId,
             status: { $in: openStatuses },
         });
+        const linked = userMap.get(String(ag.userId));
+        if (linked?.status === 'suspended') {
+            continue;
+        }
 
         list.push({
             id: String(ag._id),
             userId: String(ag.userId),
             name: ag.name,
             email: ag.email,
+            username: ag.username || linked?.username || null,
+            post: ag.post || linked?.employeeProfile?.post || (linked?.role === 'admin' ? 'Administrator' : 'Staff Executive'),
+            role: linked?.role || 'staff',
             active: ag.active,
             capacity: ag.capacity || 50,
             openOrdersCount,
@@ -2477,18 +3058,33 @@ export async function getOmsAgents(): Promise<OmsAgentDto[]> {
     return list;
 }
 
-export async function getAdminUsersList(): Promise<{ id: string; name: string; email: string }[]> {
+export async function getAdminUsersList(): Promise<{ id: string; name: string; email: string; role?: string; post?: string | null; username?: string | null }[]> {
     await connectToDatabase();
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:assign_orders', 'oms:all_orders']);
 
-    const users = await User.find({ role: 'admin' }).select('_id fullName displayName email').lean();
-    return users.map(u => ({
-        id: String(u._id),
-        name: (u as unknown as { fullName?: string; displayName?: string }).fullName ||
-              (u as unknown as { fullName?: string; displayName?: string }).displayName ||
-              (u as unknown as { email: string }).email,
-        email: (u as unknown as { email: string }).email,
-    }));
+    const users = await User.find({ role: { $in: ['admin', 'staff'] }, status: { $ne: 'suspended' } })
+        .select('_id fullName displayName email role username employeeProfile')
+        .lean();
+    return users.map(u => {
+        const doc = u as unknown as {
+            fullName?: string;
+            displayName?: string;
+            email: string;
+            role?: string;
+            username?: string | null;
+            employeeProfile?: { post?: string | null } | null;
+        };
+        const baseName = doc.fullName || doc.displayName || doc.username || doc.email;
+        const postLabel = doc.employeeProfile?.post || (doc.role === 'staff' ? 'Staff' : 'Admin');
+        return {
+            id: String(u._id),
+            name: `${baseName} (${postLabel})`,
+            email: doc.email,
+            role: doc.role,
+            post: doc.employeeProfile?.post || null,
+            username: doc.username || null,
+        };
+    });
 }
 
 export async function addOmsAgent(
@@ -2498,7 +3094,7 @@ export async function addOmsAgent(
     capacity?: number
 ): Promise<{ success: boolean; error?: string }> {
     await connectToDatabase();
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:assign_orders');
 
     if (!mongoose.Types.ObjectId.isValid(userId)) {
         return { success: false, error: 'Invalid User ID' };
@@ -2527,7 +3123,7 @@ export async function toggleOmsAgentActive(
     active: boolean
 ): Promise<{ success: boolean; error?: string }> {
     await connectToDatabase();
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:assign_orders');
 
     if (!mongoose.Types.ObjectId.isValid(agentId)) {
         return { success: false, error: 'Invalid Agent ID' };
@@ -2543,7 +3139,7 @@ export async function assignOrders(
     agentUserId: string
 ): Promise<{ success: boolean; count: number; error?: string }> {
     await connectToDatabase();
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:assign_orders');
 
     if (!orderIds || orderIds.length === 0) {
         return { success: false, count: 0, error: 'No orders selected' };
@@ -2553,7 +3149,17 @@ export async function assignOrders(
     }
 
     const agent = await OmsAgent.findOne({ userId: new mongoose.Types.ObjectId(agentUserId) });
-    const agentName = agent ? agent.name : 'Staff Agent';
+    const targetUser = !agent
+        ? ((await User.findById(agentUserId).select('fullName displayName username email').lean()) as unknown as {
+              fullName?: string;
+              displayName?: string;
+              username?: string;
+              email?: string;
+          } | null)
+        : null;
+    const agentName = agent
+        ? agent.name
+        : targetUser?.fullName || targetUser?.displayName || targetUser?.username || targetUser?.email || 'Staff Agent';
 
     let count = 0;
     for (const id of orderIds) {
@@ -2588,7 +3194,7 @@ export async function unassignOrders(
     orderIds: string[]
 ): Promise<{ success: boolean; count: number }> {
     await connectToDatabase();
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:assign_orders');
 
     if (!orderIds || orderIds.length === 0) {
         return { success: true, count: 0 };
@@ -2618,7 +3224,7 @@ export async function unassignOrders(
 export async function autoAssignOrders(
     orderIds: string[] | 'all_unassigned'
 ): Promise<{ success: boolean; count: number; error?: string }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:assign_orders');
     return autoAssignOrdersInternal(orderIds, admin.name);
 }
 
@@ -2628,7 +3234,7 @@ export async function recordOrderActivity(
     note?: string
 ): Promise<{ success: boolean; error?: string }> {
     await connectToDatabase();
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:all_orders');
     if (!mongoose.Types.ObjectId.isValid(orderId)) return { success: false, error: 'Invalid order ID' };
 
     await Order.findByIdAndUpdate(orderId, {
@@ -2680,7 +3286,7 @@ export interface NotificationLogDto {
 
 export async function getAdminNotificationTemplates(): Promise<NotificationTemplateDto[]> {
     await connectToDatabase();
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:notifications');
 
     let templates = await NotificationTemplate.find().sort({ key: 1, channel: 1, locale: 1 }).lean();
     if (templates.length === 0) {
@@ -2707,7 +3313,7 @@ export async function updateNotificationTemplate(
     enabled: boolean
 ): Promise<{ success: boolean; error?: string }> {
     await connectToDatabase();
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:notifications');
 
     if (!mongoose.Types.ObjectId.isValid(templateId)) {
         return { success: false, error: 'Invalid Template ID' };
@@ -2733,7 +3339,7 @@ export async function updateNotificationTemplate(
 }
 
 export async function getOrderNotificationLogs(orderId: string): Promise<NotificationLogDto[]> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:notifications', 'oms:all_orders']);
     await connectToDatabase();
     if (!mongoose.Types.ObjectId.isValid(orderId)) return [];
 
@@ -2764,7 +3370,7 @@ export async function resendOrderNotification(
     logId: string
 ): Promise<{ success: boolean; error?: string }> {
     await connectToDatabase();
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth(['oms:notifications', 'oms:all_orders']);
 
     if (!mongoose.Types.ObjectId.isValid(logId)) {
         return { success: false, error: 'Invalid Log ID' };
@@ -2893,7 +3499,7 @@ export async function sendTestSms(
     message: string
 ): Promise<{ success: boolean; error?: string }> {
     await connectToDatabase();
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:notifications');
 
     const { normalizeBdPhone, isValidBdPhone } = await import('@/lib/fraud/phone');
     const normalizedPhone = normalizeBdPhone(phone);
@@ -2978,7 +3584,7 @@ export interface FollowUpSummary {
 }
 
 export async function getFollowUpSummary(): Promise<FollowUpSummary> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:all_orders');
     await connectToDatabase();
     const now = new Date();
     const startOfToday = new Date();
@@ -3025,7 +3631,7 @@ export async function scheduleOrderFollowUp(rawInput: {
     note?: string;
     changeStatusTo?: 'on_hold' | 'scheduled' | null;
 }): Promise<{ success: boolean; error?: string }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:all_orders');
     const input = sanitizeNoSql(rawInput);
 
     if (!mongoose.Types.ObjectId.isValid(input.orderId)) {
@@ -3053,6 +3659,8 @@ export async function scheduleOrderFollowUp(rawInput: {
         scheduledAt: scheduledDate,
         note: noteText,
         status: 'pending',
+        kind: order.followUp?.kind === 'reorder' ? 'reorder' : 'callback',
+        reorderProducts: Array.isArray(order.followUp?.reorderProducts) ? order.followUp.reorderProducts : [],
         completedAt: null,
         completedBy: null,
         resolution: null,
@@ -3088,7 +3696,7 @@ export async function completeOrderFollowUp(rawInput: {
     resolution: string;
     changeStatusTo?: string | null;
 }): Promise<{ success: boolean; error?: string }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:all_orders');
     const input = sanitizeNoSql(rawInput);
 
     if (!mongoose.Types.ObjectId.isValid(input.orderId)) {
@@ -3147,7 +3755,7 @@ export async function cancelOrderFollowUp(rawInput: {
     orderId: string;
     reason?: string;
 }): Promise<{ success: boolean; error?: string }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:all_orders');
     const input = sanitizeNoSql(rawInput);
 
     if (!mongoose.Types.ObjectId.isValid(input.orderId)) {
@@ -3187,7 +3795,7 @@ export async function bulkScheduleFollowUp(rawInput: {
     note?: string;
     changeStatusTo?: 'on_hold' | 'scheduled' | null;
 }): Promise<{ success: boolean; count: number; error?: string }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:all_orders');
     const input = sanitizeNoSql(rawInput);
 
     if (!Array.isArray(input.orderIds) || input.orderIds.length === 0) {
@@ -3229,7 +3837,7 @@ export interface ScannedParcelResult {
 }
 
 export async function scanParcelLookup(rawCode: string): Promise<ScannedParcelResult> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:parcel_scan');
     if (!rawCode || typeof rawCode !== 'string') {
         return { found: false, error: 'Empty scan code' };
     }
@@ -3279,7 +3887,7 @@ export async function handoverParcelScan(rawInput: {
     orderId: string;
     courierProvider?: string;
 }): Promise<{ success: boolean; error?: string; order?: AdminOrderListItem; alreadyShipped?: boolean }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:parcel_scan');
     const input = sanitizeNoSql(rawInput);
 
     if (!mongoose.Types.ObjectId.isValid(input.orderId)) {
@@ -3396,7 +4004,7 @@ export async function linkAndHandoverParcelScan(rawInput: {
     orderNumberOrId: string;
     courierProvider?: string;
 }): Promise<{ success: boolean; error?: string; order?: AdminOrderListItem; alreadyShipped?: boolean }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:parcel_scan');
     const input = sanitizeNoSql(rawInput);
 
     const consignmentCandidates = extractParcelScanCandidates(input.consignmentCode);
@@ -3502,7 +4110,7 @@ export async function returnIntakeScan(rawInput: {
     orderId: string;
     conditionNote?: string;
 }): Promise<{ success: boolean; error?: string; order?: AdminOrderListItem }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:parcel_scan');
     const input = sanitizeNoSql(rawInput);
 
     if (!mongoose.Types.ObjectId.isValid(input.orderId)) {
@@ -3550,7 +4158,7 @@ export async function flagMissingReturns(rawInput: {
     orderIds: string[];
     reason?: string;
 }): Promise<{ success: boolean; count: number; error?: string }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:parcel_scan');
     const input = sanitizeNoSql(rawInput);
 
     if (!Array.isArray(input.orderIds) || input.orderIds.length === 0) {
@@ -3611,7 +4219,7 @@ export interface ExpectedReturnItem {
 }
 
 export async function getExpectedReturns(): Promise<ExpectedReturnItem[]> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:parcel_scan');
     await connectToDatabase();
 
     const orders = await Order.find({
@@ -3644,7 +4252,7 @@ export async function getExpectedReturns(): Promise<ExpectedReturnItem[]> {
 }
 
 export async function getProcessingOrdersForScan(): Promise<ProcessingScanOrderItem[]> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:parcel_scan');
     await connectToDatabase();
 
     const orders = await Order.find({
@@ -3683,7 +4291,7 @@ export async function getProcessingOrdersForScan(): Promise<ProcessingScanOrderI
 // ============================================================================
 
 export async function getMultiCourierReportAction(phone: string): Promise<{ success: boolean; report?: MultiCourierReport; error?: string }> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:guard', 'oms:all_orders']);
     if (!phone || !phone.trim()) {
         return { success: false, error: 'Phone number is required' };
     }
@@ -3721,7 +4329,7 @@ export async function getBlockedEntitiesList(params: {
     activeOnly?: boolean;
     limit?: number;
 }): Promise<BlockedEntityItem[]> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:guard');
     await connectToDatabase();
 
     const query: Record<string, unknown> = {};
@@ -3772,7 +4380,7 @@ export async function addBlockedEntityAction(payload: {
     notes?: string;
     expiresDays?: number | null;
 }): Promise<{ success: boolean; id?: string; error?: string }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:guard');
     await connectToDatabase();
 
     let cleanVal = sanitizeNoSql(payload.value?.trim() || '');
@@ -3813,7 +4421,7 @@ export async function addBlockedEntityAction(payload: {
 }
 
 export async function toggleBlockedEntityAction(id: string, isActive: boolean): Promise<{ success: boolean; error?: string }> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:guard');
     if (!mongoose.Types.ObjectId.isValid(id)) {
         return { success: false, error: 'Invalid block rule ID' };
     }
@@ -3829,7 +4437,7 @@ export async function toggleBlockedEntityAction(id: string, isActive: boolean): 
 }
 
 export async function deleteBlockedEntityAction(id: string): Promise<{ success: boolean; error?: string }> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:guard');
     if (!mongoose.Types.ObjectId.isValid(id)) {
         return { success: false, error: 'Invalid block rule ID' };
     }
@@ -3849,7 +4457,7 @@ export async function quickBlockOrderEntityAction(payload: {
     blockType: 'phone' | 'ip';
     reason: string;
 }): Promise<{ success: boolean; error?: string }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth(['oms:guard', 'oms:all_orders']);
     const cleanPayload = sanitizeNoSql(payload);
     if (!cleanPayload.orderId || !mongoose.Types.ObjectId.isValid(cleanPayload.orderId)) {
         return { success: false, error: 'Invalid order ID' };
@@ -3906,7 +4514,7 @@ export interface OrderGuardOverviewStats {
 }
 
 export async function getOrderGuardOverviewStats(): Promise<OrderGuardOverviewStats> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:guard');
     await connectToDatabase();
 
     const [phoneCount, ipCount, totalEntities, totalIntercepted, heldOrders] = await Promise.all([
@@ -3927,12 +4535,12 @@ export async function getOrderGuardOverviewStats(): Promise<OrderGuardOverviewSt
 }
 
 export async function getOrderGuardSettingsAction(): Promise<OrderGuardConfig> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:guard');
     return getOrderGuardConfig();
 }
 
 export async function updateOrderGuardSettingsAction(updates: Partial<OrderGuardConfig>): Promise<{ success: boolean; config?: OrderGuardConfig; error?: string }> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:guard');
     try {
         const updated = await updateOrderGuardConfig(updates);
         revalidatePath('/admin/guard');
@@ -4041,7 +4649,7 @@ export interface GetCourierShipmentsResult {
 }
 
 export async function getCourierShipments(rawParams: GetCourierShipmentsParams = {}): Promise<GetCourierShipmentsResult> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:couriers');
     await connectToDatabase();
     const params = sanitizeNoSql(rawParams);
 
@@ -4323,7 +4931,7 @@ export async function fetchLiveCourierRawResponse(orderId: string): Promise<{
         reason?: string;
     };
 }> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:couriers');
     await connectToDatabase();
 
     if (!mongoose.Types.ObjectId.isValid(orderId)) {
@@ -4505,7 +5113,7 @@ export async function testCourierEndpointPing(provider: string, targetAction: 'w
     rawResponse: unknown;
     error?: string;
 }> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:couriers');
 
     if (provider === 'pathao') {
         const config = getPathaoConfig();
@@ -4600,7 +5208,10 @@ export interface GetProductCostRowsParams {
 }
 
 export interface ProductSummaryItem {
+    optionKey?: string;
     productId: string;
+    sizeId?: string | null;
+    sizeLabel?: string | null;
     productName: string;
     sku: string | null;
     categoryId?: string | null;
@@ -4640,15 +5251,15 @@ export interface GetProductCostRowsResult {
  * Retrieves the global CostDefaults singleton document, initializing or migrating if necessary.
  */
 export async function getCostDefaults(): Promise<CostDefaultsData> {
-    await verifyAdminAuth();
+    await verifyAdminAuth(['oms:cost_calculator', 'oms:sales_reports']);
     await connectToDatabase();
 
     let doc: any = await CostDefaults.findOne({ key: 'singleton' }).lean();
 
     if (!doc) {
         const initialPoints: DispatchPointInput[] = [
-            { id: 'dp-main', name: 'Main Hub', dispatches: 60, returnCost: 30 },
-            { id: 'dp-sec', name: 'Secondary Hub', dispatches: 40, returnCost: 50 },
+            { id: 'dp-main', name: 'Main Hub', dispatches: 60, returns: 0, returnCost: 30 },
+            { id: 'dp-sec', name: 'Secondary Hub', dispatches: 40, returns: 0, returnCost: 50 },
         ];
         const created = await CostDefaults.create({
             key: 'singleton',
@@ -4692,11 +5303,12 @@ export async function getCostDefaults(): Promise<CostDefaultsData> {
                 id: String(p.id),
                 name: String(p.name || 'Hub'),
                 dispatches: Number(p.dispatches) || 0,
+                returns: Number(p.returns) || 0,
                 returnCost: Number(p.returnCost) || 0,
             }))
             : [
-                { id: 'dp-main', name: 'Main Hub', dispatches: 60, returnCost: 30 },
-                { id: 'dp-sec', name: 'Secondary Hub', dispatches: 40, returnCost: 50 },
+                { id: 'dp-main', name: 'Main Hub', dispatches: 60, returns: 0, returnCost: 30 },
+                { id: 'dp-sec', name: 'Secondary Hub', dispatches: 40, returns: 0, returnCost: 50 },
             ],
         updatedAt: (doc as any).updatedAt ? new Date((doc as any).updatedAt).toISOString() : undefined,
     };
@@ -4708,7 +5320,7 @@ export async function getCostDefaults(): Promise<CostDefaultsData> {
 export async function saveCostDefaults(
     data: Partial<CostDefaultsData>
 ): Promise<{ success: boolean; defaults?: CostDefaultsData; error?: string }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:cost_calculator');
     await connectToDatabase();
     const cleanData = sanitizeNoSql(data);
 
@@ -4752,13 +5364,16 @@ export async function saveCostDefaults(
             if (typeof pt.dispatches !== 'number' || !Number.isFinite(pt.dispatches) || !Number.isInteger(pt.dispatches) || pt.dispatches < 0) {
                 return { success: false, error: `Point "${pt.name || cleanId}" dispatches must be an integer >= 0.` };
             }
+            if (pt.returns !== undefined && (typeof pt.returns !== 'number' || !Number.isFinite(pt.returns) || !Number.isInteger(pt.returns) || pt.returns < 0)) {
+                return { success: false, error: `Point "${pt.name || cleanId}" returns must be an integer >= 0.` };
+            }
             if (typeof pt.returnCost !== 'number' || !Number.isFinite(pt.returnCost) || pt.returnCost < 0) {
                 return { success: false, error: `Point "${pt.name || cleanId}" return cost must be a finite number >= 0.` };
             }
             totalDispatches += pt.dispatches;
         }
 
-        if (totalDispatches <= 0) {
+        if (totalDispatches <= 0 && !cleanData.dispatchPoints.some((pt) => (pt.returns ?? 0) > 0)) {
             return { success: false, error: 'At least one dispatch point must have dispatches > 0.' };
         }
     }
@@ -4780,6 +5395,7 @@ export async function saveCostDefaults(
             id: String(pt.id),
             name: String(pt.name || 'Hub').slice(0, 80),
             dispatches: Number(pt.dispatches),
+            returns: Number(pt.returns ?? 0),
             returnCost: Number(pt.returnCost),
         }));
     }
@@ -4791,6 +5407,7 @@ export async function saveCostDefaults(
     ).lean();
 
     revalidatePath('/admin/cost-calculator');
+    revalidatePath('/admin/analytics');
     return {
         success: true,
         defaults: await getCostDefaults(),
@@ -4806,7 +5423,7 @@ export async function saveCostDefaults(
 export async function getProductCostRows(
     rawParams: GetProductCostRowsParams = {}
 ): Promise<GetProductCostRowsResult> {
-    await verifyAdminAuth();
+    await verifyAdminAuth('oms:cost_calculator');
     await connectToDatabase();
     const params = sanitizeNoSql(rawParams);
 
@@ -4854,11 +5471,15 @@ export async function getProductCostRows(
         })
     );
 
-    const allRows: ProductCostRow[] = products.map((p: any) => {
-        const pc = costMap.get(String(p._id));
+    const allRows: ProductCostRow[] = [];
+    for (const p of products as any[]) {
+        const pid = String(p._id);
+        const pc = costMap.get(pid);
 
         // Determine selling price and variants difference
-        const activeSizes = (p.sizes || []).filter((s: any) => s && s.isActive !== false);
+        const activeSizes = (p.sizes || [])
+            .filter((s: any) => s && s.isActive !== false)
+            .sort((a: any, b: any) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
         const sizePrices = activeSizes.map((s: any) => Number(s.price) || 0);
         const positiveSizePrices = sizePrices.filter((pr: number) => pr > 0);
         const defaultSize = activeSizes.find((s: any) => s.isDefault);
@@ -4867,7 +5488,7 @@ export async function getProductCostRows(
         // Prefer explicit basePrice (> 0), else default variant price (> 0), else lowest positive variant price
         const basePr = Number(p.basePrice) || 0;
         const defaultVariantPr = defaultSize ? (Number(defaultSize.price) || 0) : 0;
-        const sellingPrice = basePr > 0
+        const baseSellingPrice = basePr > 0
             ? basePr
             : (defaultVariantPr > 0
                 ? defaultVariantPr
@@ -4878,7 +5499,7 @@ export async function getProductCostRows(
         const productImage = primaryImg?.url || null;
 
         // Purchase price: ProductCost.purchasePrice takes precedence, with fallback to Product.costPrice
-        const purchasePrice = pc?.purchasePrice !== undefined && pc?.purchasePrice !== null
+        const basePurchasePrice = pc?.purchasePrice !== undefined && pc?.purchasePrice !== null
             ? Number(pc.purchasePrice)
             : (p.costPrice !== undefined && p.costPrice !== null ? Number(p.costPrice) : null);
 
@@ -4902,24 +5523,58 @@ export async function getProductCostRows(
         const returnCostOverride = resolvedReturnOverride;
         const blendedReturnCost = hasReturnOverride ? returnCostOverride : defaultBlendedReturn;
 
-        let status: 'profitable' | 'loss' | 'cost_missing' | 'price_missing' = 'cost_missing';
-        let outputs: PerUnitCalculationResult;
+        const buildCostRow = (opts: {
+            rowKey: string;
+            sizeId: string | null;
+            sizeLabel: string | null;
+            sku: string | null;
+            sellingPrice: number;
+            purchasePrice: number | null;
+        }): ProductCostRow => {
+            let status: 'profitable' | 'loss' | 'cost_missing' | 'price_missing' = 'cost_missing';
+            let outputs: PerUnitCalculationResult;
 
-        if (sellingPrice <= 0) {
-            status = 'price_missing';
-            outputs = perUnit({ isValid: false, units: 0 } as any);
-        } else if (purchasePrice === null) {
-            status = 'cost_missing';
-            outputs = perUnit({ isValid: false, units: 0 } as any);
-        } else {
-            // Compute using calc.ts
-            const pointsToUse: DispatchPointInput[] = hasReturnOverride && returnCostOverride !== null
-                ? [{ id: 'override', name: 'Override', dispatches: totalDefaultUnits || 1, returnCost: returnCostOverride }]
-                : defaults.dispatchPoints;
+            if (opts.sellingPrice <= 0) {
+                status = 'price_missing';
+                outputs = perUnit({ isValid: false, units: 0 } as any);
+            } else if (opts.purchasePrice === null) {
+                status = 'cost_missing';
+                outputs = perUnit({ isValid: false, units: 0 } as any);
+            } else {
+                const pointsToUse: DispatchPointInput[] = hasReturnOverride && returnCostOverride !== null
+                    ? [{ id: 'override', name: 'Override', dispatches: totalDefaultUnits || 1, returnCost: returnCostOverride }]
+                    : defaults.dispatchPoints;
 
-            const calcInputs: CalculatorInputs = {
-                purchasePrice,
-                sellingPrice,
+                const calcInputs: CalculatorInputs = {
+                    purchasePrice: opts.purchasePrice,
+                    sellingPrice: opts.sellingPrice,
+                    packagingCost,
+                    adCost,
+                    extraExpense,
+                    technicalCost,
+                    courierCost,
+                    vatPercent,
+                    taxPercent,
+                    sellingPriceIncludesVat,
+                    dispatchPoints: pointsToUse,
+                };
+
+                const fullCalc = calculateCosting(calcInputs);
+                outputs = perUnit(fullCalc);
+                status = fullCalc.isLoss ? 'loss' : 'profitable';
+            }
+
+            return {
+                rowKey: opts.rowKey,
+                productId: pid,
+                sizeId: opts.sizeId,
+                sizeLabel: opts.sizeLabel,
+                productName: p.name || 'Untitled Product',
+                productImage,
+                sku: opts.sku,
+                variantsDiffer,
+                sellingPrice: opts.sellingPrice,
+                purchasePrice: opts.purchasePrice,
                 packagingCost,
                 adCost,
                 extraExpense,
@@ -4928,41 +5583,56 @@ export async function getProductCostRows(
                 vatPercent,
                 taxPercent,
                 sellingPriceIncludesVat,
-                dispatchPoints: pointsToUse,
+                returnCostOverride,
+                hasReturnOverride,
+                blendedReturnCost,
+                status,
+                outputs,
+                updatedAt: pc?.updatedAt ? new Date(pc.updatedAt).toISOString() : null,
+                updatedBy: pc?.updatedBy || null,
             };
-
-            const fullCalc = calculateCosting(calcInputs);
-            outputs = perUnit(fullCalc);
-            status = fullCalc.isLoss ? 'loss' : 'profitable';
-        }
-
-        return {
-            productId: String(p._id),
-            productName: p.name || 'Untitled Product',
-            productImage,
-            sku: p.sku || null,
-            variantsDiffer,
-            sellingPrice,
-            purchasePrice,
-            packagingCost,
-            adCost,
-            extraExpense,
-            technicalCost,
-            courierCost,
-            vatPercent,
-            taxPercent,
-            sellingPriceIncludesVat,
-            returnCostOverride,
-            hasReturnOverride,
-            blendedReturnCost,
-            status,
-            outputs,
-            updatedAt: pc?.updatedAt ? new Date(pc.updatedAt).toISOString() : null,
-            updatedBy: pc?.updatedBy || null,
         };
-    });
 
-    // Counts across all products before filter/search
+        if (activeSizes.length === 0) {
+            allRows.push(
+                buildCostRow({
+                    rowKey: pid,
+                    sizeId: null,
+                    sizeLabel: null,
+                    sku: p.sku || null,
+                    sellingPrice: baseSellingPrice,
+                    purchasePrice: basePurchasePrice,
+                })
+            );
+        } else {
+            activeSizes.forEach((sz: any, idx: number) => {
+                const szId = sz._id ? String(sz._id) : null;
+                const szDisplay = formatVariantLabel(sz.label, sz.mlValue) || `Size ${idx + 1}`;
+                const variantSellingPrice = Number(sz.price) > 0 ? Number(sz.price) : baseSellingPrice;
+                const variantPurchasePrice =
+                    sz.costPrice !== undefined && sz.costPrice !== null
+                        ? Number(sz.costPrice)
+                        : basePurchasePrice;
+                const variantSku =
+                    p.sku && sz.skuSuffix
+                        ? `${p.sku}-${sz.skuSuffix}`
+                        : (p.sku || null);
+
+                allRows.push(
+                    buildCostRow({
+                        rowKey: szId ? `${pid}:${szId}` : `${pid}:size-${idx}`,
+                        sizeId: szId,
+                        sizeLabel: szDisplay,
+                        sku: variantSku,
+                        sellingPrice: variantSellingPrice,
+                        purchasePrice: variantPurchasePrice,
+                    })
+                );
+            });
+        }
+    }
+
+    // Counts across all product/size rows before filter/search
     const counts = {
         all: allRows.length,
         profitable: allRows.filter((r) => r.status === 'profitable').length,
@@ -4982,11 +5652,14 @@ export async function getProductCostRows(
     const skip = (page - 1) * limit;
     const paginatedRows = sortedRows.slice(skip, skip + limit);
 
-    // Summary of all products for top dropdown quick-loader
+    // Summary of all product/size entries for top dropdown quick-loader
     const allProducts: ProductSummaryItem[] = allRows.map((r) => {
         const catMeta = productCategoryMap.get(r.productId);
         return {
+            optionKey: r.rowKey || r.productId,
             productId: r.productId,
+            sizeId: r.sizeId ?? null,
+            sizeLabel: r.sizeLabel ?? null,
             productName: r.productName,
             sku: r.sku,
             categoryId: catMeta?.categoryId ?? null,
@@ -5025,6 +5698,7 @@ export async function getProductCostRows(
 export async function saveProductCost(
     productId: string,
     data: {
+        sizeId?: string | null;
         sellingPrice?: number | null;
         purchasePrice?: number | null;
         packagingCost?: number | null;
@@ -5038,7 +5712,7 @@ export async function saveProductCost(
         returnCostOverride?: number | null;
     }
 ): Promise<{ success: boolean; error?: string }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:cost_calculator');
     await connectToDatabase();
 
     if (!mongoose.Types.ObjectId.isValid(productId)) {
@@ -5084,40 +5758,119 @@ export async function saveProductCost(
     }
 
     // Verify target product exists and is not deleted
-    const existingProd = await Product.findOne({ _id: productId, isDeleted: { $ne: true } }).select('_id').lean();
+    const existingProd = await Product.findOne({ _id: productId, isDeleted: { $ne: true } })
+        .select('_id slug basePrice discountPercent sizes')
+        .lean();
     if (!existingProd) {
         return { success: false, error: 'Product not found' };
     }
 
-    // Sync sellingPrice (basePrice) and purchasePrice (costPrice) to Product collection
-    const productUpdate: Record<string, unknown> = {};
-    if (typeof cleanData.sellingPrice === 'number') {
-        productUpdate.basePrice = cleanData.sellingPrice;
-    }
-    if (cleanData.purchasePrice !== undefined) {
-        productUpdate.costPrice = cleanData.purchasePrice;
-    }
+    const computeCompareAt = (selling: number, discountPct: number): number | null => {
+        if (discountPct > 0 && discountPct < 100) {
+            return Math.round((selling / (1 - discountPct / 100)) * 100) / 100;
+        }
+        return null;
+    };
+    const existingDiscountPct = Number((existingProd as { discountPercent?: number }).discountPercent) || 0;
+    const activeSizes = ((existingProd as { sizes?: Array<{ _id: unknown; isActive?: boolean; isDefault?: boolean }> }).sizes || [])
+        .filter((s) => s && s.isActive !== false);
 
-    if (Object.keys(productUpdate).length > 0) {
-        await Product.findByIdAndUpdate(productId, { $set: productUpdate });
+    const targetSizeId =
+        typeof cleanData.sizeId === 'string' && mongoose.Types.ObjectId.isValid(cleanData.sizeId)
+            ? cleanData.sizeId
+            : null;
+
+    let priceOrCostSynced = false;
+    if (targetSizeId) {
+        const sizeSetPayload: Record<string, unknown> = {};
+        if (typeof cleanData.sellingPrice === 'number') {
+            sizeSetPayload['sizes.$.price'] = cleanData.sellingPrice;
+        }
+        if (cleanData.purchasePrice !== undefined) {
+            sizeSetPayload['sizes.$.costPrice'] = cleanData.purchasePrice;
+        }
+        if (Object.keys(sizeSetPayload).length > 0) {
+            await Product.updateOne(
+                { _id: productId, 'sizes._id': new mongoose.Types.ObjectId(targetSizeId) },
+                { $set: sizeSetPayload }
+            );
+            priceOrCostSynced = true;
+        }
+
+        // Also align Product.basePrice & compareAtPrice if this size is the default or sole active variant
+        const matchedSize = activeSizes.find((s) => String(s._id) === targetSizeId);
+        if (typeof cleanData.sellingPrice === 'number' && (matchedSize?.isDefault || activeSizes.length === 1)) {
+            await Product.findByIdAndUpdate(productId, {
+                $set: {
+                    basePrice: cleanData.sellingPrice,
+                    compareAtPrice: computeCompareAt(cleanData.sellingPrice, existingDiscountPct),
+                },
+            });
+            priceOrCostSynced = true;
+        }
+    } else {
+        // Sync sellingPrice (basePrice) and purchasePrice (costPrice) to Product collection
+        const productUpdate: Record<string, unknown> = {};
+        if (typeof cleanData.sellingPrice === 'number') {
+            productUpdate.basePrice = cleanData.sellingPrice;
+            productUpdate.compareAtPrice = computeCompareAt(cleanData.sellingPrice, existingDiscountPct);
+        }
+        if (cleanData.purchasePrice !== undefined) {
+            productUpdate.costPrice = cleanData.purchasePrice;
+        }
+
+        if (Object.keys(productUpdate).length > 0) {
+            await Product.findByIdAndUpdate(productId, { $set: productUpdate });
+            priceOrCostSynced = true;
+        }
+
+        // If the product has a single active size, keep that variant's price/cost in sync too (Storefront reads defaultSize.price first)
+        if (activeSizes.length === 1) {
+            const singleSizeSet: Record<string, unknown> = {};
+            if (typeof cleanData.sellingPrice === 'number') {
+                singleSizeSet['sizes.$.price'] = cleanData.sellingPrice;
+            }
+            if (cleanData.purchasePrice !== undefined) {
+                singleSizeSet['sizes.$.costPrice'] = cleanData.purchasePrice;
+            }
+            if (Object.keys(singleSizeSet).length > 0) {
+                await Product.updateOne(
+                    { _id: productId, 'sizes._id': activeSizes[0]._id },
+                    { $set: singleSizeSet }
+                );
+                priceOrCostSynced = true;
+            }
+        }
     }
 
     const costSetPayload: Record<string, unknown> = {
         updatedBy: admin.name || 'admin',
         updatedAt: new Date(),
     };
-    const allowedCostFields = [
-        'purchasePrice',
-        'packagingCost',
-        'adCost',
-        'extraExpense',
-        'technicalCost',
-        'courierCost',
-        'vatPercent',
-        'taxPercent',
-        'sellingPriceIncludesVat',
-        'returnCostOverride',
-    ] as const;
+    const allowedCostFields = targetSizeId
+        ? ([
+            'packagingCost',
+            'adCost',
+            'extraExpense',
+            'technicalCost',
+            'courierCost',
+            'vatPercent',
+            'taxPercent',
+            'sellingPriceIncludesVat',
+            'returnCostOverride',
+        ] as const)
+        : ([
+            'purchasePrice',
+            'packagingCost',
+            'adCost',
+            'extraExpense',
+            'technicalCost',
+            'courierCost',
+            'vatPercent',
+            'taxPercent',
+            'sellingPriceIncludesVat',
+            'returnCostOverride',
+        ] as const);
     for (const field of allowedCostFields) {
         if (cleanData[field] !== undefined) {
             costSetPayload[field] = cleanData[field];
@@ -5136,8 +5889,17 @@ export async function saveProductCost(
     );
 
     revalidatePath('/admin/cost-calculator');
-    if (Object.keys(productUpdate).length > 0) {
-        await notifyStorefront(['products', 'sections']);
+    revalidatePath('/admin/analytics');
+    if (priceOrCostSynced) {
+        const slug = (existingProd as { slug?: string | null }).slug;
+        const storefrontTags = ['products', 'sections', 'visible-changes'];
+        if (slug) {
+            storefrontTags.push(`product:${slug}`);
+        }
+        await Promise.all([
+            notifyStorefront(storefrontTags),
+            notifyAdminPanel(['/admin/products', `/admin/products/${productId}/edit`]),
+        ]);
     }
     return { success: true };
 }
@@ -5149,7 +5911,7 @@ export async function bulkApplyCostDefaults(
     productIds: string[],
     fields: string[] = ['packagingCost', 'adCost', 'extraExpense', 'technicalCost', 'courierCost', 'vatPercent', 'taxPercent', 'sellingPriceIncludesVat']
 ): Promise<{ success: boolean; updatedCount: number; error?: string }> {
-    const admin = await verifyAdminAuth();
+    const admin = await verifyAdminAuth('oms:cost_calculator');
     await connectToDatabase();
 
     if (!Array.isArray(productIds) || productIds.length === 0) {
@@ -5212,10 +5974,1038 @@ export async function bulkApplyCostDefaults(
     const result = await ProductCost.bulkWrite(ops);
 
     revalidatePath('/admin/cost-calculator');
+    revalidatePath('/admin/analytics');
     return {
         success: true,
         updatedCount: (result.matchedCount || 0) + (result.upsertedCount || 0),
     };
+}
+
+// ============================================================================
+// REAL-ORDER PROFIT & COST ANALYTICS REPORT (MONGODB AGGREGATION)
+// ============================================================================
+
+export type ProfitabilitySortField =
+    | 'name'
+    | 'unitsSold'
+    | 'netSales'
+    | 'cogs'
+    | 'grossProfit'
+    | 'operatingCosts'
+    | 'ebitda'
+    | 'netProfit'
+    | 'marginPercent';
+
+export interface ProductProfitabilityParams {
+    search?: string;
+    costFilter?: 'all' | 'cost_missing' | 'profitable' | 'loss';
+    sort?: ProfitabilitySortField;
+    order?: 'asc' | 'desc';
+    dateFrom?: string;
+    dateTo?: string;
+    page?: number;
+    limit?: number;
+}
+
+export interface ProductProfitabilityReport {
+    rows: ProductProfitabilityRow[];
+    summary: ProductProfitabilitySummary;
+    dailyLedger: DailySalesRegisterRow[];
+    total: number;
+    page: number;
+    pages: number;
+    limit: number;
+    defaults: CostDefaultsData;
+}
+
+/**
+ * Aggregates real delivered sales and unpaid returns per product via MongoDB aggregation,
+ * combining order-level courier charges/discounts/return charges with saved ProductCost
+ * overrides and CostDefaults fallbacks, plus a day-by-day Actual Sales Register.
+ */
+export async function getProductProfitabilityReport(
+    rawParams: ProductProfitabilityParams = {}
+): Promise<ProductProfitabilityReport> {
+    await verifyAdminAuth(['oms:sales_reports', 'oms:cost_calculator']);
+    await connectToDatabase();
+    const params = sanitizeNoSql(rawParams);
+
+    const defaults = await getCostDefaults();
+    const analyticsDispatchPoints = defaults.dispatchPoints.map((pt) => ({
+        id: String(pt.id),
+        name: String(pt.name || 'Hub'),
+        dispatches: Number(pt.dispatches) || 0,
+        returns: Number(pt.returns) || 0,
+        returnCost: Number(pt.returnCost) || 0,
+    }));
+
+    const relevantStatuses = [
+        ...DELIVERED_REVENUE_STATUSES,
+        ...UNPAID_RETURN_STATUSES,
+        PAID_RETURN_STATUS,
+    ];
+
+    const unpaidReturnList = [...UNPAID_RETURN_STATUSES];
+    const deliveredList = [...DELIVERED_REVENUE_STATUSES];
+
+    const effectiveSaleDateExpr = {
+        $cond: [
+            { $in: ['$status', deliveredList] },
+            { $ifNull: ['$deliveredAt', '$createdAt'] },
+            { $ifNull: ['$updatedAt', '$createdAt'] },
+        ],
+    };
+
+    const baseMatchStage: Record<string, unknown> = {
+        isDeleted: { $ne: true },
+        'courier.environment': { $nin: ['sandbox', 'mock'] },
+        status: { $in: relevantStatuses },
+    };
+
+    const effectiveDateFilter: Record<string, Date> = {};
+    if (params.dateFrom) {
+        const fromDate = new Date(`${params.dateFrom}T00:00:00.000+06:00`);
+        if (!Number.isNaN(fromDate.getTime())) {
+            effectiveDateFilter.$gte = fromDate;
+        }
+    }
+    if (params.dateTo) {
+        const toDate = new Date(`${params.dateTo}T23:59:59.999+06:00`);
+        if (!Number.isNaN(toDate.getTime())) {
+            effectiveDateFilter.$lte = toDate;
+        }
+    }
+
+    const postDateMatchStages =
+        Object.keys(effectiveDateFilter).length > 0
+            ? [{ $match: { effectiveSaleDate: effectiveDateFilter } }]
+            : [];
+
+    const saleDateKeyExpr = {
+        $dateToString: {
+            format: '%Y-%m-%d',
+            date: '$effectiveSaleDate',
+            timezone: 'Asia/Dhaka',
+        },
+    };
+
+    const [aggResults, dailyOrderAgg, dailyProductAgg, products] = await Promise.all([
+        Order.aggregate([
+            { $match: baseMatchStage },
+            { $addFields: { effectiveSaleDate: effectiveSaleDateExpr } },
+            ...postDateMatchStages,
+            {
+                $addFields: {
+                    orderItemCount: { $size: { $ifNull: ['$orderItems', []] } },
+                    orderSubtotal: { $ifNull: ['$subtotal', 0] },
+                },
+            },
+            { $unwind: '$orderItems' },
+            {
+                $addFields: {
+                    itemLineTotal: {
+                        $ifNull: [
+                            '$orderItems.totalPrice',
+                            { $multiply: ['$orderItems.unitPrice', '$orderItems.quantity'] },
+                        ],
+                    },
+                },
+            },
+            {
+                $addFields: {
+                    itemShare: {
+                        $cond: [
+                            { $gt: ['$orderSubtotal', 0] },
+                            { $divide: ['$itemLineTotal', '$orderSubtotal'] },
+                            {
+                                $cond: [
+                                    { $gt: ['$orderItemCount', 0] },
+                                    { $divide: [1, '$orderItemCount'] },
+                                    1,
+                                ],
+                            },
+                        ],
+                    },
+                },
+            },
+            {
+                $group: {
+                    _id: {
+                        productId: '$orderItems.productId',
+                        sizeId: { $ifNull: ['$orderItems.sizeId', null] },
+                        sizeLabel: { $ifNull: ['$orderItems.sizeLabel', null] },
+                    },
+                    unitsSold: {
+                        $sum: {
+                            $cond: [{ $in: ['$status', deliveredList] }, '$orderItems.quantity', 0],
+                        },
+                    },
+                    grossSales: {
+                        $sum: {
+                            $cond: [
+                                { $in: ['$status', deliveredList] },
+                                { $multiply: ['$orderItems.unitPrice', '$orderItems.quantity'] },
+                                0,
+                            ],
+                        },
+                    },
+                    discountTotal: {
+                        $sum: {
+                            $cond: [
+                                { $in: ['$status', deliveredList] },
+                                { $multiply: [{ $ifNull: ['$discountAmount', 0] }, '$itemShare'] },
+                                0,
+                            ],
+                        },
+                    },
+                    actualCourierCost: {
+                        $sum: {
+                            $cond: [
+                                {
+                                    $and: [
+                                        { $in: ['$status', deliveredList] },
+                                        { $ne: [{ $ifNull: ['$courier.courierCharge', null] }, null] },
+                                    ],
+                                },
+                                { $multiply: ['$courier.courierCharge', '$itemShare'] },
+                                0,
+                            ],
+                        },
+                    },
+                    missingCourierUnits: {
+                        $sum: {
+                            $cond: [
+                                {
+                                    $and: [
+                                        { $in: ['$status', deliveredList] },
+                                        { $eq: [{ $ifNull: ['$courier.courierCharge', null] }, null] },
+                                    ],
+                                },
+                                '$orderItems.quantity',
+                                0,
+                            ],
+                        },
+                    },
+                    returnedUnits: {
+                        $sum: {
+                            $cond: [{ $in: ['$status', unpaidReturnList] }, '$orderItems.quantity', 0],
+                        },
+                    },
+                    paidReturnUnits: {
+                        $sum: {
+                            $cond: [{ $eq: ['$status', PAID_RETURN_STATUS] }, '$orderItems.quantity', 0],
+                        },
+                    },
+                    actualReturnCost: {
+                        $sum: {
+                            $cond: [
+                                {
+                                    $and: [
+                                        { $in: ['$status', unpaidReturnList] },
+                                        { $ne: [{ $ifNull: ['$returnCharge', null] }, null] },
+                                    ],
+                                },
+                                { $multiply: ['$returnCharge', '$itemShare'] },
+                                0,
+                            ],
+                        },
+                    },
+                    unpricedReturnEntries: {
+                        $push: {
+                            $cond: [
+                                {
+                                    $and: [
+                                        { $in: ['$status', unpaidReturnList] },
+                                        { $eq: [{ $ifNull: ['$returnCharge', null] }, null] },
+                                    ],
+                                },
+                                {
+                                    dispatchPoint: { $ifNull: ['$dispatchPoint', null] },
+                                    share: '$itemShare',
+                                },
+                                '$$REMOVE',
+                            ],
+                        },
+                    },
+                },
+            },
+        ]),
+        // Daily order-level counts, COD/Online split, and delivered invoice drawer rows
+        Order.aggregate([
+            { $match: baseMatchStage },
+            { $addFields: { effectiveSaleDate: effectiveSaleDateExpr } },
+            ...postDateMatchStages,
+            {
+                $addFields: {
+                    saleDateKey: saleDateKeyExpr,
+                    isDelivered: { $in: ['$status', deliveredList] },
+                    isUnpaidReturn: { $in: ['$status', unpaidReturnList] },
+                    isPaidReturn: { $eq: ['$status', PAID_RETURN_STATUS] },
+                    isCodPayment: { $eq: [{ $toLower: { $ifNull: ['$paymentMethod', 'cod'] } }, 'cod'] },
+                    orderGross: { $ifNull: ['$subtotal', { $ifNull: ['$total', 0] }] },
+                    orderDiscount: { $ifNull: ['$discountAmount', 0] },
+                },
+            },
+            {
+                $addFields: {
+                    orderNet: {
+                        $max: [0, { $subtract: ['$orderGross', '$orderDiscount'] }],
+                    },
+                    itemsCount: { $size: { $ifNull: ['$orderItems', []] } },
+                },
+            },
+            { $sort: { effectiveSaleDate: -1 } },
+            {
+                $group: {
+                    _id: '$saleDateKey',
+                    deliveredOrderCount: { $sum: { $cond: ['$isDelivered', 1, 0] } },
+                    codRevenue: { $sum: { $cond: [{ $and: ['$isDelivered', '$isCodPayment'] }, '$orderNet', 0] } },
+                    onlineRevenue: { $sum: { $cond: [{ $and: ['$isDelivered', { $not: '$isCodPayment' }] }, '$orderNet', 0] } },
+                    returnedOrders: { $sum: { $cond: ['$isUnpaidReturn', 1, 0] } },
+                    paidReturnOrders: { $sum: { $cond: ['$isPaidReturn', 1, 0] } },
+                    invoices: {
+                        $push: {
+                            $cond: [
+                                '$isDelivered',
+                                {
+                                    orderId: { $toString: '$_id' },
+                                    orderNumber: '$orderNumber',
+                                    customerName: { $ifNull: ['$shippingName', 'Guest Customer'] },
+                                    paymentMethod: { $ifNull: ['$paymentMethod', 'cod'] },
+                                    itemsCount: '$itemsCount',
+                                    grossAmount: '$orderGross',
+                                    discountAmount: '$orderDiscount',
+                                    netAmount: '$orderNet',
+                                    deliveredAt: '$effectiveSaleDate',
+                                },
+                                '$$REMOVE',
+                            ],
+                        },
+                    },
+                },
+            },
+            {
+                $project: {
+                    deliveredOrderCount: 1,
+                    codRevenue: 1,
+                    onlineRevenue: 1,
+                    returnedOrders: 1,
+                    paidReturnOrders: 1,
+                    invoices: { $slice: ['$invoices', 50] },
+                },
+            },
+            { $sort: { _id: -1 } },
+        ]),
+        // Daily per-product breakdown for exact COGS, packaging, VAT, and return cost by day
+        Order.aggregate([
+            { $match: baseMatchStage },
+            { $addFields: { effectiveSaleDate: effectiveSaleDateExpr } },
+            ...postDateMatchStages,
+            {
+                $addFields: {
+                    saleDateKey: saleDateKeyExpr,
+                    orderItemCount: { $size: { $ifNull: ['$orderItems', []] } },
+                    orderSubtotal: { $ifNull: ['$subtotal', 0] },
+                },
+            },
+            { $unwind: '$orderItems' },
+            {
+                $addFields: {
+                    itemLineTotal: {
+                        $ifNull: [
+                            '$orderItems.totalPrice',
+                            { $multiply: ['$orderItems.unitPrice', '$orderItems.quantity'] },
+                        ],
+                    },
+                },
+            },
+            {
+                $addFields: {
+                    itemShare: {
+                        $cond: [
+                            { $gt: ['$orderSubtotal', 0] },
+                            { $divide: ['$itemLineTotal', '$orderSubtotal'] },
+                            {
+                                $cond: [
+                                    { $gt: ['$orderItemCount', 0] },
+                                    { $divide: [1, '$orderItemCount'] },
+                                    1,
+                                ],
+                            },
+                        ],
+                    },
+                },
+            },
+            {
+                $group: {
+                    _id: { dateKey: '$saleDateKey', productId: '$orderItems.productId' },
+                    unitsSold: {
+                        $sum: { $cond: [{ $in: ['$status', deliveredList] }, '$orderItems.quantity', 0] },
+                    },
+                    grossSales: {
+                        $sum: {
+                            $cond: [
+                                { $in: ['$status', deliveredList] },
+                                { $multiply: ['$orderItems.unitPrice', '$orderItems.quantity'] },
+                                0,
+                            ],
+                        },
+                    },
+                    discountTotal: {
+                        $sum: {
+                            $cond: [
+                                { $in: ['$status', deliveredList] },
+                                { $multiply: [{ $ifNull: ['$discountAmount', 0] }, '$itemShare'] },
+                                0,
+                            ],
+                        },
+                    },
+                    actualCourierCost: {
+                        $sum: {
+                            $cond: [
+                                {
+                                    $and: [
+                                        { $in: ['$status', deliveredList] },
+                                        { $ne: [{ $ifNull: ['$courier.courierCharge', null] }, null] },
+                                    ],
+                                },
+                                { $multiply: ['$courier.courierCharge', '$itemShare'] },
+                                0,
+                            ],
+                        },
+                    },
+                    missingCourierUnits: {
+                        $sum: {
+                            $cond: [
+                                {
+                                    $and: [
+                                        { $in: ['$status', deliveredList] },
+                                        { $eq: [{ $ifNull: ['$courier.courierCharge', null] }, null] },
+                                    ],
+                                },
+                                '$orderItems.quantity',
+                                0,
+                            ],
+                        },
+                    },
+                    returnedUnits: {
+                        $sum: {
+                            $cond: [{ $in: ['$status', unpaidReturnList] }, '$orderItems.quantity', 0],
+                        },
+                    },
+                    paidReturnUnits: {
+                        $sum: {
+                            $cond: [{ $eq: ['$status', PAID_RETURN_STATUS] }, '$orderItems.quantity', 0],
+                        },
+                    },
+                    actualReturnCost: {
+                        $sum: {
+                            $cond: [
+                                {
+                                    $and: [
+                                        { $in: ['$status', unpaidReturnList] },
+                                        { $ne: [{ $ifNull: ['$returnCharge', null] }, null] },
+                                    ],
+                                },
+                                { $multiply: ['$returnCharge', '$itemShare'] },
+                                0,
+                            ],
+                        },
+                    },
+                    unpricedReturnEntries: {
+                        $push: {
+                            $cond: [
+                                {
+                                    $and: [
+                                        { $in: ['$status', unpaidReturnList] },
+                                        { $eq: [{ $ifNull: ['$returnCharge', null] }, null] },
+                                    ],
+                                },
+                                {
+                                    dispatchPoint: { $ifNull: ['$dispatchPoint', null] },
+                                    share: '$itemShare',
+                                },
+                                '$$REMOVE',
+                            ],
+                        },
+                    },
+                },
+            },
+        ]),
+        Product.find({
+            isDeleted: { $ne: true },
+        })
+            .select({
+                name: 1,
+                sku: 1,
+                basePrice: 1,
+                costPrice: 1,
+                stockQuantity: 1,
+                images: 1,
+                sizes: 1,
+                isActive: 1,
+            })
+            .lean(),
+    ]);
+
+    const productIds = products.map((p) => p._id);
+    const costDocs = await ProductCost.find({ productId: { $in: productIds } }).lean();
+
+    interface LeanProductCostDoc {
+        productId: mongoose.Types.ObjectId;
+        purchasePrice?: number | null;
+        packagingCost?: number | null;
+        extraExpense?: number | null;
+        technicalCost?: number | null;
+        courierCost?: number | null;
+        vatPercent?: number | null;
+        taxPercent?: number | null;
+        returnCostOverride?: number | null;
+        returnCost?: number | null;
+    }
+
+    interface LeanProductSizeDoc {
+        _id?: mongoose.Types.ObjectId;
+        label?: string | null;
+        mlValue?: string | null;
+        skuSuffix?: string | null;
+        stockQuantity?: number | null;
+        sortOrder?: number | null;
+        isActive?: boolean;
+        isDefault?: boolean;
+        price?: number;
+        costPrice?: number | null;
+    }
+
+    interface LeanProductImageDoc {
+        isPrimary?: boolean;
+        url?: string | null;
+    }
+
+    interface LeanProductDoc {
+        _id: mongoose.Types.ObjectId;
+        name?: string;
+        sku?: string | null;
+        basePrice?: number | null;
+        costPrice?: number | null;
+        stockQuantity?: number | null;
+        images?: LeanProductImageDoc[];
+        sizes?: LeanProductSizeDoc[];
+    }
+
+    interface RawAggBucket {
+        _id?: {
+            productId?: mongoose.Types.ObjectId | null;
+            sizeId?: mongoose.Types.ObjectId | null;
+            sizeLabel?: string | null;
+        } | null;
+        unitsSold?: number;
+        grossSales?: number;
+        discountTotal?: number;
+        actualCourierCost?: number;
+        missingCourierUnits?: number;
+        returnedUnits?: number;
+        paidReturnUnits?: number;
+        actualReturnCost?: number;
+        unpricedReturnEntries?: Array<{ dispatchPoint?: string | null; share?: number }>;
+    }
+
+    interface VariantAggBucket extends ProductOrderAggregateRaw {
+        sizeId: string | null;
+        sizeLabel: string | null;
+    }
+
+    const costMap = new Map((costDocs as unknown as LeanProductCostDoc[]).map((c) => [String(c.productId), c]));
+
+    const aggBucketsByProduct = new Map<string, VariantAggBucket[]>();
+    for (const item of aggResults as RawAggBucket[]) {
+        const pid = item?._id?.productId ? String(item._id.productId) : '';
+        if (!pid) continue;
+        const bucket: VariantAggBucket = {
+            productId: pid,
+            sizeId: item._id?.sizeId ? String(item._id.sizeId) : null,
+            sizeLabel: item._id?.sizeLabel ? String(item._id.sizeLabel).trim() : null,
+            unitsSold: Number(item.unitsSold) || 0,
+            grossSales: Number(item.grossSales) || 0,
+            discountTotal: Number(item.discountTotal) || 0,
+            actualCourierCost: Number(item.actualCourierCost) || 0,
+            missingCourierUnits: Number(item.missingCourierUnits) || 0,
+            returnedUnits: Number(item.returnedUnits) || 0,
+            paidReturnUnits: Number(item.paidReturnUnits) || 0,
+            actualReturnCost: Number(item.actualReturnCost) || 0,
+            unpricedReturnEntries: Array.isArray(item.unpricedReturnEntries)
+                ? item.unpricedReturnEntries.map((entry) => ({
+                    dispatchPoint: entry?.dispatchPoint ? String(entry.dispatchPoint) : null,
+                    share: Number(entry?.share) || 0,
+                }))
+                : [],
+        };
+        const existingList = aggBucketsByProduct.get(pid);
+        if (existingList) {
+            existingList.push(bucket);
+        } else {
+            aggBucketsByProduct.set(pid, [bucket]);
+        }
+    }
+
+    const mergeAggBuckets = (productId: string, buckets: ProductOrderAggregateRaw[]): ProductOrderAggregateRaw => {
+        const merged: ProductOrderAggregateRaw = {
+            productId,
+            unitsSold: 0,
+            grossSales: 0,
+            discountTotal: 0,
+            actualCourierCost: 0,
+            missingCourierUnits: 0,
+            returnedUnits: 0,
+            paidReturnUnits: 0,
+            actualReturnCost: 0,
+            unpricedReturnEntries: [],
+        };
+        for (const b of buckets) {
+            merged.unitsSold += b.unitsSold;
+            merged.grossSales += b.grossSales;
+            merged.discountTotal += b.discountTotal;
+            merged.actualCourierCost += b.actualCourierCost;
+            merged.missingCourierUnits += b.missingCourierUnits;
+            merged.returnedUnits += b.returnedUnits;
+            merged.paidReturnUnits += b.paidReturnUnits;
+            merged.actualReturnCost += b.actualReturnCost;
+            merged.unpricedReturnEntries.push(...b.unpricedReturnEntries);
+        }
+        return merged;
+    };
+
+    const profileByProductId = new Map<string, ProductCostProfile>();
+    const defaultProfile = (productId: string): ProductCostProfile => ({
+        productId,
+        productName: 'Deleted / Legacy Product',
+        productImage: null,
+        sku: null,
+        sellingPrice: 0,
+        stockQuantity: 0,
+        purchasePrice: null,
+        packagingCost: defaults.packagingCost,
+        extraExpense: defaults.extraExpense,
+        technicalCost: defaults.technicalCost,
+        courierCost: defaults.courierCost,
+        vatPercent: defaults.vatPercent,
+        taxPercent: defaults.taxPercent,
+        returnCostOverride: null,
+        dispatchPoints: analyticsDispatchPoints,
+    });
+
+    const allRows: ProductProfitabilityRow[] = [];
+    for (const p of products as unknown as LeanProductDoc[]) {
+        const pid = String(p._id);
+        const pc = costMap.get(pid);
+        const productBuckets = aggBucketsByProduct.get(pid) || [];
+
+        const activeSizes = (p.sizes || [])
+            .filter((s) => s && s.isActive !== false)
+            .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
+        const defaultSize = activeSizes.find((s) => s.isDefault);
+        const basePr = Number(p.basePrice) || 0;
+        const defaultVariantPr = defaultSize ? (Number(defaultSize.price) || 0) : 0;
+        const baseSellingPrice = basePr > 0 ? basePr : defaultVariantPr;
+
+        const primaryImg = (p.images || []).find((img) => img.isPrimary) || (p.images || [])[0];
+        const purchasePrice =
+            pc?.purchasePrice !== undefined && pc?.purchasePrice !== null
+                ? Number(pc.purchasePrice)
+                : (p.costPrice !== undefined && p.costPrice !== null ? Number(p.costPrice) : null);
+
+        const resolvedReturnOverride =
+            pc?.returnCostOverride !== undefined && pc?.returnCostOverride !== null
+                ? Number(pc.returnCostOverride)
+                : (typeof pc?.returnCost === 'number' && Number.isFinite(pc.returnCost)
+                    ? Number(pc.returnCost)
+                    : null);
+
+        const baseProfile: ProductCostProfile = {
+            productId: pid,
+            productName: p.name || 'Untitled Product',
+            productImage: primaryImg?.url || null,
+            sku: p.sku || null,
+            sellingPrice: baseSellingPrice,
+            stockQuantity: Number(p.stockQuantity) || 0,
+            purchasePrice,
+            packagingCost: pc?.packagingCost !== undefined && pc?.packagingCost !== null ? Number(pc.packagingCost) : defaults.packagingCost,
+            extraExpense: pc?.extraExpense !== undefined && pc?.extraExpense !== null ? Number(pc.extraExpense) : defaults.extraExpense,
+            technicalCost: pc?.technicalCost !== undefined && pc?.technicalCost !== null ? Number(pc.technicalCost) : defaults.technicalCost,
+            courierCost: pc?.courierCost !== undefined && pc?.courierCost !== null ? Number(pc.courierCost) : defaults.courierCost,
+            vatPercent: pc?.vatPercent !== undefined && pc?.vatPercent !== null ? Number(pc.vatPercent) : defaults.vatPercent,
+            taxPercent: pc?.taxPercent !== undefined && pc?.taxPercent !== null ? Number(pc.taxPercent) : defaults.taxPercent,
+            returnCostOverride: resolvedReturnOverride,
+            dispatchPoints: analyticsDispatchPoints,
+        };
+        profileByProductId.set(pid, baseProfile);
+
+        if (activeSizes.length === 0) {
+            allRows.push(computeProductProfitabilityRow(mergeAggBuckets(pid, productBuckets), baseProfile));
+            continue;
+        }
+
+        const consumedIdx = new Set<number>();
+        activeSizes.forEach((sz, idx) => {
+            const szId = sz._id ? String(sz._id) : null;
+            const szDisplay = formatVariantLabel(sz.label, sz.mlValue) || `Size ${idx + 1}`;
+            const rawLbl = (sz.label || '').trim().toLowerCase();
+            const rawMl = (sz.mlValue || '').trim().toLowerCase();
+            const rawDispLower = szDisplay.toLowerCase();
+
+            const matched: VariantAggBucket[] = [];
+            productBuckets.forEach((b, bIdx) => {
+                if (consumedIdx.has(bIdx)) return;
+                const bLabelLower = (b.sizeLabel || '').trim().toLowerCase();
+                const idMatches = Boolean(szId && b.sizeId === szId);
+                const labelMatches =
+                    !b.sizeId &&
+                    Boolean(bLabelLower) &&
+                    (bLabelLower === rawDispLower ||
+                        (rawLbl !== '' && bLabelLower === rawLbl) ||
+                        (rawMl !== '' && bLabelLower === rawMl));
+                if (idMatches || labelMatches) {
+                    consumedIdx.add(bIdx);
+                    matched.push(b);
+                }
+            });
+
+            const variantPrice = Number(sz.price) > 0 ? Number(sz.price) : baseSellingPrice;
+            const variantPurchasePrice =
+                sz.costPrice !== undefined && sz.costPrice !== null
+                    ? Number(sz.costPrice)
+                    : baseProfile.purchasePrice;
+            const variantSku =
+                baseProfile.sku && sz.skuSuffix
+                    ? `${baseProfile.sku}-${sz.skuSuffix}`
+                    : baseProfile.sku;
+
+            allRows.push(
+                computeProductProfitabilityRow(mergeAggBuckets(pid, matched), {
+                    ...baseProfile,
+                    rowKey: szId ? `${pid}:${szId}` : `${pid}:size-${idx}`,
+                    sizeId: szId,
+                    sizeLabel: szDisplay,
+                    sku: variantSku,
+                    sellingPrice: variantPrice,
+                    purchasePrice: variantPurchasePrice,
+                    stockQuantity: Number(sz.stockQuantity) || 0,
+                })
+            );
+        });
+
+        // Preserve any remaining unconsumed historical or deleted-variant buckets so zero real sales are lost
+        const leftoverByLabel = new Map<string, VariantAggBucket[]>();
+        productBuckets.forEach((b, bIdx) => {
+            if (consumedIdx.has(bIdx)) return;
+            const key = b.sizeLabel || 'Default / Legacy';
+            const list = leftoverByLabel.get(key);
+            if (list) list.push(b);
+            else leftoverByLabel.set(key, [b]);
+        });
+        for (const [legacyLabel, list] of leftoverByLabel.entries()) {
+            allRows.push(
+                computeProductProfitabilityRow(mergeAggBuckets(pid, list), {
+                    ...baseProfile,
+                    rowKey: `${pid}:legacy:${legacyLabel}`,
+                    sizeId: list[0]?.sizeId ?? null,
+                    sizeLabel: legacyLabel,
+                })
+            );
+        }
+    }
+
+    const summary = computeProfitabilitySummary(allRows);
+
+    // Fold dailyOrderAgg + dailyProductAgg into chronological Daily Actual Sales Register rows
+    interface RawDailyOrderAgg {
+        _id: string;
+        deliveredOrderCount?: number;
+        codRevenue?: number;
+        onlineRevenue?: number;
+        returnedOrders?: number;
+        paidReturnOrders?: number;
+        invoices?: Array<{
+            orderId?: string;
+            orderNumber?: string;
+            customerName?: string;
+            paymentMethod?: string;
+            itemsCount?: number;
+            grossAmount?: number;
+            discountAmount?: number;
+            netAmount?: number;
+            deliveredAt?: Date | string;
+        }>;
+    }
+
+    interface RawDailyProductAgg {
+        _id: { dateKey?: string; productId?: mongoose.Types.ObjectId | null };
+        unitsSold?: number;
+        grossSales?: number;
+        discountTotal?: number;
+        actualCourierCost?: number;
+        missingCourierUnits?: number;
+        returnedUnits?: number;
+        paidReturnUnits?: number;
+        actualReturnCost?: number;
+        unpricedReturnEntries?: Array<{ dispatchPoint?: string | null; share?: number }>;
+    }
+
+    const dailyBucketMap = new Map<string, DailySalesRawBucket>();
+    for (const dayDoc of dailyOrderAgg as RawDailyOrderAgg[]) {
+        const dk = dayDoc?._id;
+        if (!dk) continue;
+        const invoices: DailySaleInvoiceItem[] = Array.isArray(dayDoc.invoices)
+            ? dayDoc.invoices.map((inv) => ({
+                orderId: String(inv.orderId || ''),
+                orderNumber: String(inv.orderNumber || ''),
+                customerName: String(inv.customerName || 'Guest Customer'),
+                paymentMethod: String(inv.paymentMethod || 'cod'),
+                itemsCount: Number(inv.itemsCount) || 0,
+                grossAmount: Number(inv.grossAmount) || 0,
+                discountAmount: Number(inv.discountAmount) || 0,
+                netAmount: Number(inv.netAmount) || 0,
+                deliveredAt: inv.deliveredAt ? new Date(inv.deliveredAt).toISOString() : '',
+            }))
+            : [];
+        dailyBucketMap.set(dk, {
+            dateKey: dk,
+            deliveredOrderCount: Number(dayDoc.deliveredOrderCount) || 0,
+            unitsSold: 0,
+            grossSales: 0,
+            discountTotal: 0,
+            codRevenue: Number(dayDoc.codRevenue) || 0,
+            onlineRevenue: Number(dayDoc.onlineRevenue) || 0,
+            actualCourierCost: 0,
+            missingCourierUnits: 0,
+            cogs: 0,
+            hasCostMissing: false,
+            packagingTotal: 0,
+            extraExpenseTotal: 0,
+            technicalCostTotal: 0,
+            fallbackCourierTotal: 0,
+            returnedOrders: Number(dayDoc.returnedOrders) || 0,
+            returnedUnits: 0,
+            paidReturnOrders: Number(dayDoc.paidReturnOrders) || 0,
+            actualReturnCost: 0,
+            fallbackReturnCost: 0,
+            vatAmount: 0,
+            taxPercent: defaults.taxPercent,
+            invoices,
+        });
+    }
+
+    for (const dpDoc of dailyProductAgg as RawDailyProductAgg[]) {
+        const dk = dpDoc?._id?.dateKey;
+        const pid = dpDoc?._id?.productId ? String(dpDoc._id.productId) : '';
+        if (!dk) continue;
+        const bucket = dailyBucketMap.get(dk);
+        if (!bucket) continue;
+
+        const profile = profileByProductId.get(pid) || defaultProfile(pid);
+        const lineRow = computeProductProfitabilityRow(
+            {
+                productId: pid,
+                unitsSold: Number(dpDoc.unitsSold) || 0,
+                grossSales: Number(dpDoc.grossSales) || 0,
+                discountTotal: Number(dpDoc.discountTotal) || 0,
+                actualCourierCost: Number(dpDoc.actualCourierCost) || 0,
+                missingCourierUnits: Number(dpDoc.missingCourierUnits) || 0,
+                returnedUnits: Number(dpDoc.returnedUnits) || 0,
+                paidReturnUnits: Number(dpDoc.paidReturnUnits) || 0,
+                actualReturnCost: Number(dpDoc.actualReturnCost) || 0,
+                unpricedReturnEntries: Array.isArray(dpDoc.unpricedReturnEntries)
+                    ? dpDoc.unpricedReturnEntries.map((entry) => ({
+                        dispatchPoint: entry?.dispatchPoint ? String(entry.dispatchPoint) : null,
+                        share: Number(entry?.share) || 0,
+                    }))
+                    : [],
+            },
+            profile
+        );
+
+        bucket.unitsSold += lineRow.unitsSold;
+        bucket.grossSales += lineRow.grossSales;
+        bucket.discountTotal += lineRow.discountTotal;
+        bucket.actualCourierCost += Number(dpDoc.actualCourierCost) || 0;
+        bucket.missingCourierUnits += Number(dpDoc.missingCourierUnits) || 0;
+        bucket.packagingTotal += lineRow.packagingTotal;
+        bucket.extraExpenseTotal += lineRow.extraExpenseTotal;
+        bucket.technicalCostTotal += lineRow.technicalCostTotal;
+        bucket.fallbackCourierTotal += lineRow.courierTotal - (Number(dpDoc.actualCourierCost) || 0);
+        bucket.returnedUnits += lineRow.returnedUnits;
+        bucket.actualReturnCost += Number(dpDoc.actualReturnCost) || 0;
+        bucket.fallbackReturnCost += lineRow.returnCostTotal - (Number(dpDoc.actualReturnCost) || 0);
+
+        if (lineRow.costMissing) {
+            bucket.hasCostMissing = true;
+            bucket.cogs = null;
+            bucket.vatAmount = null;
+        } else if (!bucket.hasCostMissing && bucket.cogs !== null) {
+            bucket.cogs += lineRow.cogs ?? 0;
+            bucket.vatAmount = (bucket.vatAmount ?? 0) + (lineRow.vatAmount ?? 0);
+        }
+    }
+
+    const dailyLedger = Array.from(dailyBucketMap.values())
+        .sort((a, b) => b.dateKey.localeCompare(a.dateKey))
+        .map((bucket) => computeDailySalesRegisterRow(bucket));
+
+    // Search + Filter
+    let filtered = allRows;
+    const costFilter = params.costFilter || 'all';
+    if (costFilter === 'cost_missing') {
+        filtered = filtered.filter((r) => r.costMissing);
+    } else if (costFilter === 'profitable') {
+        filtered = filtered.filter((r) => !r.costMissing && (r.netProfit ?? 0) >= 0 && r.unitsSold > 0);
+    } else if (costFilter === 'loss') {
+        filtered = filtered.filter((r) => !r.costMissing && (r.netProfit ?? 0) < 0);
+    }
+
+    if (params.search && params.search.trim()) {
+        const q = params.search.trim().toLowerCase();
+        filtered = filtered.filter(
+            (r) =>
+                r.productName.toLowerCase().includes(q) ||
+                (r.sizeLabel && r.sizeLabel.toLowerCase().includes(q)) ||
+                (r.sku && r.sku.toLowerCase().includes(q))
+        );
+    }
+
+    // Sort (keeping null metrics at the bottom in both asc & desc)
+    const sortField: ProfitabilitySortField = params.sort || 'netSales';
+    const orderDir = params.order === 'asc' ? 1 : -1;
+
+    const getSortVal = (row: ProductProfitabilityRow): number | string | null => {
+        switch (sortField) {
+            case 'name':
+                return `${row.productName} ${row.sizeLabel || ''}`.trim();
+            case 'unitsSold':
+                return row.unitsSold;
+            case 'netSales':
+                return row.netSales;
+            case 'cogs':
+                return row.cogs;
+            case 'grossProfit':
+                return row.grossProfit;
+            case 'operatingCosts':
+                return row.operatingCosts;
+            case 'ebitda':
+                return row.ebitda;
+            case 'netProfit':
+                return row.netProfit;
+            case 'marginPercent':
+                return row.marginPercent;
+            default:
+                return row.netSales;
+        }
+    };
+
+    const compareNameAndSize = (a: ProductProfitabilityRow, b: ProductProfitabilityRow) => {
+        const cmp = a.productName.localeCompare(b.productName);
+        if (cmp !== 0) return cmp;
+        return (a.sizeLabel || '').localeCompare(b.sizeLabel || '');
+    };
+
+    const sorted = [...filtered].sort((a, b) => {
+        if (sortField === 'name') {
+            return orderDir * compareNameAndSize(a, b);
+        }
+        const va = getSortVal(a) as number | null;
+        const vb = getSortVal(b) as number | null;
+        if (va === null && vb === null) return compareNameAndSize(a, b);
+        if (va === null) return 1;
+        if (vb === null) return -1;
+        if (va < vb) return -1 * orderDir;
+        if (va > vb) return 1 * orderDir;
+        return compareNameAndSize(a, b);
+    });
+
+    const limit = Math.min(100, Math.max(10, Number(params.limit) || 10));
+    const total = sorted.length;
+    const pages = Math.max(1, Math.ceil(total / limit));
+    const page = Math.min(Math.max(1, Math.floor(Number(params.page) || 1)), pages);
+    const skip = (page - 1) * limit;
+    const paginatedRows = sorted.slice(skip, skip + limit);
+
+    return {
+        rows: paginatedRows,
+        summary,
+        dailyLedger,
+        total,
+        page,
+        pages,
+        limit,
+        defaults,
+    };
+}
+
+export type OrderEditableCatalogProduct = EditableCatalogProduct;
+
+export async function getOrderCatalogProductsForEdit(): Promise<OrderEditableCatalogProduct[]> {
+    await verifyAdminAuth(['oms:all_orders', 'orders:edit_items']);
+    await connectToDatabase();
+
+    const products = await Product.find({ isActive: true, isDeleted: { $ne: true } })
+        .select('_id name sku basePrice stockQuantity images.url images.isPrimary sizes._id sizes.label sizes.mlValue sizes.price sizes.stockQuantity sizes.isActive')
+        .sort({ name: 1 })
+        .limit(200)
+        .lean();
+
+    interface LeanEditCatalogDoc {
+        _id: mongoose.Types.ObjectId;
+        name?: string;
+        sku?: string | null;
+        basePrice?: number;
+        stockQuantity?: number;
+        images?: Array<{ url?: string; isPrimary?: boolean }>;
+        sizes?: Array<{
+            _id: mongoose.Types.ObjectId;
+            label?: string;
+            mlValue?: string | null;
+            price?: number;
+            stockQuantity?: number;
+            isActive?: boolean;
+        }>;
+    }
+
+    return (products as unknown as LeanEditCatalogDoc[]).map((p) => {
+        const sizes = Array.isArray(p.sizes)
+            ? p.sizes
+                  .filter((s) => s && s.isActive !== false)
+                  .map((s) => ({
+                      id: String(s._id),
+                      label: s.mlValue ? `${s.label} (${s.mlValue})` : String(s.label || 'Standard'),
+                      price: Number(s.price) || Number(p.basePrice) || 0,
+                      stockQuantity: Number(s.stockQuantity) || 0,
+                  }))
+            : [];
+        const primaryImg =
+            (Array.isArray(p.images) ? p.images.find((i) => i?.isPrimary)?.url || p.images[0]?.url : null) || null;
+        return {
+            id: String(p._id),
+            name: String(p.name || 'Product'),
+            sku: String(p.sku || ''),
+            price: Number(p.basePrice) || (sizes[0]?.price ?? 0),
+            stockQuantity: sizes.length > 0 ? sizes.reduce((sum, s) => sum + s.stockQuantity, 0) : Number(p.stockQuantity) || 0,
+            image: primaryImg,
+            sizes,
+        };
+    });
+}
+
+export async function updateAdminOrderItems(
+    orderId: string,
+    items: RequestedOrderItemInput[]
+): Promise<{ success: boolean; error?: string; subtotal?: number; total?: number; note?: string }> {
+    const admin = await verifyAdminAuth(['oms:all_orders', 'orders:edit_items']);
+    await connectToDatabase();
+
+    return updateOrderItemsInternal(orderId, items, {
+        userId: admin.userId,
+        name: admin.name,
+        isSystem: false,
+    });
 }
 
 

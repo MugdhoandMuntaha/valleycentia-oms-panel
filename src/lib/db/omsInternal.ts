@@ -19,6 +19,16 @@ import { notifyStorefront } from '@/lib/sync';
 import { getCourierAdapter } from '@/lib/couriers';
 import { CourierProvider } from '@/lib/couriers/types';
 import { enqueueOrderNotification } from '@/lib/notifications/service';
+import {
+    buildOrderItemsDiffNote,
+    canEditOrderItems,
+    computeEditedOrderTotals,
+    computeOrderItemStockDeltas,
+    normalizeRequestedOrderItems,
+    OrderItemSnapshot,
+    RequestedOrderItemInput,
+} from '@/lib/orders/orderItemEditor';
+import { computeReorderFollowUpPlan } from '@/lib/orders/replenishment';
 
 export interface InternalActor {
     userId?: string | null;
@@ -388,6 +398,123 @@ export async function updateOrderStatusInternal(
             }
         }
 
+        // Auto-schedule reorder follow-up on delivery when products define estimatedFinishDays
+        if (targetStatus === 'delivered') {
+            try {
+                const hasActiveManualCallback =
+                    updatedOrd.followUp?.status === 'pending' &&
+                    Boolean(updatedOrd.followUp?.scheduledAt) &&
+                    updatedOrd.followUp?.kind !== 'reorder';
+
+                const orderItemsArr = Array.isArray(updatedOrd.orderItems) ? updatedOrd.orderItems : [];
+                if (!hasActiveManualCallback && orderItemsArr.length > 0) {
+                    const productIds = Array.from(
+                        new Set(
+                            orderItemsArr
+                                .map((it: { productId?: unknown }) => (it?.productId ? String(it.productId) : ''))
+                                .filter((pid: string) => mongoose.Types.ObjectId.isValid(pid))
+                        )
+                    ).map((pid) => new mongoose.Types.ObjectId(pid));
+
+                    const prodDocs = productIds.length > 0
+                        ? await Product.find({ _id: { $in: productIds } })
+                              .select('_id name estimatedFinishDays reorderRemindEarlyDays sizes._id sizes.estimatedFinishDays')
+                              .lean()
+                        : [];
+
+                    interface LeanReorderProductDoc {
+                        _id: mongoose.Types.ObjectId;
+                        name?: string;
+                        estimatedFinishDays?: number | null;
+                        reorderRemindEarlyDays?: number;
+                        sizes?: Array<{ _id?: mongoose.Types.ObjectId; estimatedFinishDays?: number | null }>;
+                    }
+
+                    const prodMap = new Map<string, LeanReorderProductDoc>();
+                    for (const p of prodDocs as unknown as LeanReorderProductDoc[]) {
+                        prodMap.set(String(p._id), p);
+                    }
+
+                    const plan = computeReorderFollowUpPlan({
+                        deliveredAt: changedAt,
+                        items: orderItemsArr.map((it: {
+                            productId?: unknown;
+                            sizeId?: unknown;
+                            productName?: string;
+                            sizeLabel?: string | null;
+                            quantity?: number;
+                        }) => {
+                            const prod = it.productId ? prodMap.get(String(it.productId)) : undefined;
+                            const sizeObj =
+                                it.sizeId && prod && Array.isArray(prod.sizes)
+                                    ? prod.sizes.find((s) => s._id && String(s._id) === String(it.sizeId))
+                                    : undefined;
+                            const effectiveFinishDays =
+                                sizeObj?.estimatedFinishDays !== undefined && sizeObj?.estimatedFinishDays !== null
+                                    ? sizeObj.estimatedFinishDays
+                                    : prod?.estimatedFinishDays ?? null;
+                            return {
+                                productName: String(it.productName || prod?.name || 'Product'),
+                                sizeLabel: it.sizeLabel || null,
+                                quantity: Number(it.quantity) || 1,
+                                estimatedFinishDays: effectiveFinishDays,
+                                remindEarlyDays: prod?.reorderRemindEarlyDays ?? 0,
+                            };
+                        }),
+                    });
+
+                    if (plan) {
+                        const dateLabel = plan.scheduledAt.toLocaleDateString('en-US', {
+                            month: 'short',
+                            day: 'numeric',
+                            year: 'numeric',
+                        });
+                        await Order.updateOne(
+                            { _id: updatedOrd._id },
+                            {
+                                $set: {
+                                    followUp: {
+                                        scheduledAt: plan.scheduledAt,
+                                        note: plan.note,
+                                        status: 'pending',
+                                        kind: 'reorder',
+                                        reorderProducts: plan.products,
+                                        completedAt: null,
+                                        completedBy: null,
+                                        resolution: null,
+                                    },
+                                },
+                                $push: {
+                                    activity: {
+                                        type: 'note',
+                                        by: 'system',
+                                        note: `Auto-scheduled reorder follow-up for ${dateLabel} (${plan.products.join(', ')})`,
+                                        at: new Date(),
+                                    },
+                                },
+                            }
+                        );
+                    }
+                }
+            } catch (reorderErr) {
+                console.error('[OMS Replenishment] Failed to auto-schedule reorder follow-up:', reorderErr);
+            }
+        } else if (
+            ['cancelled', 'returned', 'return_received', 'return_missing', 'returning', 'partial_return', 'paid_return', 'refunded'].includes(targetStatus) &&
+            updatedOrd.followUp?.kind === 'reorder' &&
+            updatedOrd.followUp?.status === 'pending'
+        ) {
+            await Order.updateOne(
+                { _id: updatedOrd._id, 'followUp.kind': 'reorder', 'followUp.status': 'pending' },
+                {
+                    $set: {
+                        'followUp.status': 'cancelled',
+                        'followUp.resolution': `Cancelled after status changed to ${targetStatus}`,
+                    },
+                }
+            ).catch(() => {});
+        }
+
         revalidatePath('/admin/orders');
         revalidatePath(`/admin/orders/${id}`);
         revalidatePath('/admin');
@@ -619,6 +746,11 @@ export async function undoOrderStatusInternal(
         }
         if (expectedNew === 'delivered' && targetPrev !== 'delivered') {
             setPayload.deliveredAt = null;
+            if (ord.followUp?.kind === 'reorder' && ord.followUp?.status === 'pending') {
+                setPayload['followUp.status'] = 'cancelled';
+                setPayload['followUp.scheduledAt'] = null;
+                setPayload['followUp.resolution'] = 'Delivery reverted via undo';
+            }
         }
         if (needsStockReDeduct) {
             setPayload.stockRestored = false;
@@ -964,4 +1096,378 @@ export async function autoAssignOrdersInternal(
 
     revalidatePath('/admin/orders');
     return { success: true, count: assignedCount };
+}
+
+export async function updateOrderItemsInternal(
+    orderId: string,
+    rawItems: RequestedOrderItemInput[],
+    actor: InternalActor,
+    scopeQuery: Record<string, unknown> = {}
+): Promise<{ success: boolean; error?: string; subtotal?: number; total?: number; note?: string }> {
+    if (!mongoose.Types.ObjectId.isValid(orderId)) {
+        return { success: false, error: 'Invalid order ID' };
+    }
+
+    const normalized = normalizeRequestedOrderItems(rawItems);
+    if (!normalized.ok) {
+        return { success: false, error: normalized.error };
+    }
+
+    for (const item of normalized.items) {
+        if (!mongoose.Types.ObjectId.isValid(item.productId)) {
+            return { success: false, error: 'Invalid product ID in order items' };
+        }
+        if (item.sizeId && !mongoose.Types.ObjectId.isValid(item.sizeId)) {
+            return { success: false, error: 'Invalid product variant ID in order items' };
+        }
+    }
+
+    await connectToDatabase();
+
+    const ord = await Order.findOne({
+        _id: new mongoose.Types.ObjectId(orderId),
+        isDeleted: { $ne: true },
+        ...scopeQuery,
+    });
+    if (!ord) {
+        return { success: false, error: 'Order not found or not accessible to your account' };
+    }
+
+    const editCheck = canEditOrderItems({ status: ord.status, courier: ord.courier });
+    if (!editCheck.editable) {
+        return { success: false, error: editCheck.reason || 'Order items cannot be edited in the current state' };
+    }
+
+    interface ExistingOrderItemLike {
+        _id?: mongoose.Types.ObjectId;
+        productId: mongoose.Types.ObjectId;
+        productName: string;
+        productImage?: string | null;
+        productSlug?: string | null;
+        sizeLabel?: string | null;
+        sizeId?: mongoose.Types.ObjectId | null;
+        unitPrice: number;
+        originalPrice?: number | null;
+        quantity: number;
+        totalPrice: number;
+    }
+
+    const prevItems = (Array.isArray(ord.orderItems) ? ord.orderItems : []) as unknown as ExistingOrderItemLike[];
+    const existingMap = new Map<string, ExistingOrderItemLike>();
+    for (const it of prevItems) {
+        const key = `${String(it.productId)}::${it.sizeId ? String(it.sizeId) : 'base'}`;
+        existingMap.set(key, it);
+    }
+
+    const uniqueProdIds = Array.from(new Set(normalized.items.map((i) => i.productId))).map(
+        (id) => new mongoose.Types.ObjectId(id)
+    );
+    const prodDocs = await Product.find({
+        _id: { $in: uniqueProdIds },
+        isDeleted: { $ne: true },
+    })
+        .select('_id name slug basePrice compareAtPrice stockQuantity isActive images sizes')
+        .lean();
+
+    interface LeanProductForEdit {
+        _id: mongoose.Types.ObjectId;
+        name: string;
+        slug?: string | null;
+        basePrice?: number;
+        compareAtPrice?: number | null;
+        stockQuantity?: number;
+        isActive?: boolean;
+        images?: Array<{ url?: string; isPrimary?: boolean }>;
+        sizes?: Array<{
+            _id: mongoose.Types.ObjectId;
+            label?: string;
+            mlValue?: string | null;
+            price?: number;
+            stockQuantity?: number;
+            isDefault?: boolean;
+            isActive?: boolean;
+        }>;
+    }
+
+    const prodMap = new Map<string, LeanProductForEdit>();
+    for (const p of prodDocs as unknown as LeanProductForEdit[]) {
+        prodMap.set(String(p._id), p);
+    }
+
+    interface ResolvedNextItem {
+        productId: mongoose.Types.ObjectId;
+        productName: string;
+        productImage: string | null;
+        productSlug: string | null;
+        sizeLabel: string | null;
+        sizeId: mongoose.Types.ObjectId | null;
+        unitPrice: number;
+        originalPrice: number | null;
+        quantity: number;
+        totalPrice: number;
+    }
+
+    const mergedNext = new Map<string, ResolvedNextItem>();
+
+    for (const reqItem of normalized.items) {
+        const prod = prodMap.get(reqItem.productId);
+        const existingDirect = existingMap.get(`${reqItem.productId}::${reqItem.sizeId || 'base'}`);
+
+        let resolvedSizeId = reqItem.sizeId;
+        let matchedSize: NonNullable<LeanProductForEdit['sizes']>[number] | undefined;
+
+        if (prod && Array.isArray(prod.sizes)) {
+            const activeSizes = prod.sizes.filter((s) => s && s.isActive !== false);
+            if (resolvedSizeId) {
+                matchedSize = prod.sizes.find((s) => String(s._id) === resolvedSizeId);
+                if (!matchedSize) {
+                    return { success: false, error: `Selected variant not found for ${prod.name}` };
+                }
+            } else if (activeSizes.length > 0 && !existingDirect) {
+                matchedSize = activeSizes.find((s) => s.isDefault) || activeSizes[0];
+                resolvedSizeId = String(matchedSize._id);
+            }
+        }
+
+        const key = `${reqItem.productId}::${resolvedSizeId || 'base'}`;
+        const existing = existingMap.get(key);
+        if (!prod && !existing) {
+            return { success: false, error: 'One or more selected products could not be found.' };
+        }
+        if (!existing && prod && prod.isActive === false) {
+            return { success: false, error: `${prod.name} is inactive and cannot be added.` };
+        }
+
+        const unitPrice = existing
+            ? Number(existing.unitPrice) || 0
+            : matchedSize
+                ? Number(matchedSize.price) || Number(prod?.basePrice) || 0
+                : Number(prod?.basePrice) || 0;
+        const originalPrice = existing
+            ? existing.originalPrice !== undefined && existing.originalPrice !== null
+                ? Number(existing.originalPrice)
+                : null
+            : prod?.compareAtPrice !== undefined && prod?.compareAtPrice !== null
+                ? Number(prod.compareAtPrice)
+                : null;
+        const productName = existing
+            ? String(existing.productName)
+            : String(prod?.name || 'Product');
+        const primaryImg = prod?.images?.find((img) => img?.isPrimary)?.url || prod?.images?.[0]?.url || null;
+        const productImage = existing ? existing.productImage || null : primaryImg;
+        const productSlug = existing ? existing.productSlug || null : prod?.slug || null;
+        const sizeLabel = existing
+            ? existing.sizeLabel || null
+            : matchedSize
+                ? matchedSize.mlValue
+                    ? `${matchedSize.label} (${matchedSize.mlValue})`
+                    : String(matchedSize.label || '')
+                : null;
+
+        const prevEntry = mergedNext.get(key);
+        if (prevEntry) {
+            prevEntry.quantity = Math.min(999, prevEntry.quantity + reqItem.quantity);
+            prevEntry.totalPrice = prevEntry.unitPrice * prevEntry.quantity;
+        } else {
+            mergedNext.set(key, {
+                productId: new mongoose.Types.ObjectId(reqItem.productId),
+                productName,
+                productImage,
+                productSlug,
+                sizeLabel,
+                sizeId: resolvedSizeId ? new mongoose.Types.ObjectId(resolvedSizeId) : null,
+                unitPrice,
+                originalPrice,
+                quantity: reqItem.quantity,
+                totalPrice: unitPrice * reqItem.quantity,
+            });
+        }
+    }
+
+    const nextOrderItems = Array.from(mergedNext.values());
+    const deltas = computeOrderItemStockDeltas(prevItems, nextOrderItems);
+    const createdBy =
+        actor.userId && mongoose.Types.ObjectId.isValid(actor.userId)
+            ? new mongoose.Types.ObjectId(actor.userId)
+            : actor.name;
+
+    if (Boolean(ord.stockDeducted) && !Boolean(ord.stockRestored) && deltas.length > 0) {
+        const appliedDeductions: Array<{ productId: string; sizeId: string | null; delta: number; name: string }> = [];
+        const stockMovementsToLog: Array<{
+            productId: mongoose.Types.ObjectId;
+            variantId: mongoose.Types.ObjectId | null;
+            change: number;
+            stockAfter: number;
+            reason: 'admin_adjustment' | 'restock';
+        }> = [];
+
+        const syncVariantProductTotals = async (prodDoc: LeanProductForEdit, targetSizeId: string | null) => {
+            const sizesArr = Array.isArray(prodDoc.sizes) ? prodDoc.sizes : [];
+            const variantSum = sizesArr.reduce((sum, s) => sum + (Number(s.stockQuantity) || 0), 0);
+            const matched = targetSizeId ? sizesArr.find((s) => String(s._id) === targetSizeId) : undefined;
+            const stockAfter = matched ? Number(matched.stockQuantity) || 0 : variantSum;
+            await Product.updateOne(
+                { _id: prodDoc._id },
+                { $set: { stockQuantity: variantSum, inStock: variantSum > 0 } }
+            );
+            return stockAfter;
+        };
+
+        for (const d of deltas.filter((x) => x.delta > 0)) {
+            const prodObjId = new mongoose.Types.ObjectId(d.productId);
+            const prodName = prodMap.get(d.productId)?.name || 'Product';
+            let updatedProd: LeanProductForEdit | null = null;
+            let stockAfter = 0;
+
+            if (d.sizeId) {
+                const sizeObjId = new mongoose.Types.ObjectId(d.sizeId);
+                updatedProd = (await Product.findOneAndUpdate(
+                    {
+                        _id: prodObjId,
+                        sizes: { $elemMatch: { _id: sizeObjId, stockQuantity: { $gte: d.delta } } },
+                    },
+                    { $inc: { 'sizes.$.stockQuantity': -d.delta } },
+                    { new: true }
+                ).lean()) as unknown as LeanProductForEdit | null;
+                if (updatedProd) {
+                    stockAfter = await syncVariantProductTotals(updatedProd, d.sizeId);
+                }
+            } else {
+                updatedProd = (await Product.findOneAndUpdate(
+                    { _id: prodObjId, stockQuantity: { $gte: d.delta } },
+                    { $inc: { stockQuantity: -d.delta } },
+                    { new: true }
+                ).lean()) as unknown as LeanProductForEdit | null;
+                if (updatedProd) {
+                    stockAfter = Math.max(0, Number(updatedProd.stockQuantity) || 0);
+                    await Product.updateOne({ _id: prodObjId }, { $set: { inStock: stockAfter > 0 } });
+                }
+            }
+
+            if (!updatedProd) {
+                // Roll back previously deducted items in this batch
+                for (const prev of appliedDeductions) {
+                    const rProdId = new mongoose.Types.ObjectId(prev.productId);
+                    if (prev.sizeId) {
+                        const restored = (await Product.findOneAndUpdate(
+                            { _id: rProdId, 'sizes._id': new mongoose.Types.ObjectId(prev.sizeId) },
+                            { $inc: { 'sizes.$.stockQuantity': prev.delta } },
+                            { new: true }
+                        ).lean()) as unknown as LeanProductForEdit | null;
+                        if (restored) await syncVariantProductTotals(restored, prev.sizeId);
+                    } else {
+                        const restored = (await Product.findOneAndUpdate(
+                            { _id: rProdId },
+                            { $inc: { stockQuantity: prev.delta }, $set: { inStock: true } },
+                            { new: true }
+                        ).lean()) as unknown as LeanProductForEdit | null;
+                        void restored;
+                    }
+                }
+                return { success: false, error: `Insufficient stock for ${prodName}` };
+            }
+
+            appliedDeductions.push({ productId: d.productId, sizeId: d.sizeId, delta: d.delta, name: prodName });
+            stockMovementsToLog.push({
+                productId: prodObjId,
+                variantId: d.sizeId ? new mongoose.Types.ObjectId(d.sizeId) : null,
+                change: -d.delta,
+                stockAfter,
+                reason: 'admin_adjustment',
+            });
+        }
+
+        for (const d of deltas.filter((x) => x.delta < 0)) {
+            const restoreQty = Math.abs(d.delta);
+            const prodObjId = new mongoose.Types.ObjectId(d.productId);
+            let stockAfter = 0;
+
+            if (d.sizeId) {
+                const updatedProd = (await Product.findOneAndUpdate(
+                    { _id: prodObjId, 'sizes._id': new mongoose.Types.ObjectId(d.sizeId) },
+                    { $inc: { 'sizes.$.stockQuantity': restoreQty }, $set: { inStock: true } },
+                    { new: true }
+                ).lean()) as unknown as LeanProductForEdit | null;
+                if (updatedProd) {
+                    stockAfter = await syncVariantProductTotals(updatedProd, d.sizeId);
+                }
+            } else {
+                const updatedProd = (await Product.findOneAndUpdate(
+                    { _id: prodObjId },
+                    { $inc: { stockQuantity: restoreQty }, $set: { inStock: true } },
+                    { new: true }
+                ).lean()) as unknown as LeanProductForEdit | null;
+                if (updatedProd) {
+                    stockAfter = Number(updatedProd.stockQuantity) || 0;
+                }
+            }
+
+            stockMovementsToLog.push({
+                productId: prodObjId,
+                variantId: d.sizeId ? new mongoose.Types.ObjectId(d.sizeId) : null,
+                change: restoreQty,
+                stockAfter,
+                reason: 'restock',
+            });
+        }
+
+        for (const mv of stockMovementsToLog) {
+            await StockMovement.create({
+                productId: mv.productId,
+                variantId: mv.variantId,
+                orderId: ord._id,
+                change: mv.change,
+                stockAfter: mv.stockAfter,
+                reason: mv.reason,
+                reference: `Order #${ord.orderNumber} items edited`,
+                createdBy,
+            });
+        }
+    }
+
+    const oldTotal = Number(ord.total) || 0;
+    const { subtotal, total } = computeEditedOrderTotals({
+        items: nextOrderItems,
+        discountAmount: ord.discountAmount,
+        shippingCost: ord.shippingCost,
+        tax: ord.tax,
+    });
+
+    const toSnapshots = (list: Array<{ productId: unknown; sizeId?: unknown; productName: string; sizeLabel?: string | null; unitPrice: number; quantity: number }>): OrderItemSnapshot[] =>
+        list.map((it) => ({
+            productId: String(it.productId),
+            sizeId: it.sizeId ? String(it.sizeId) : null,
+            productName: String(it.productName),
+            sizeLabel: it.sizeLabel || null,
+            unitPrice: Number(it.unitPrice) || 0,
+            quantity: Number(it.quantity) || 1,
+        }));
+
+    const note = buildOrderItemsDiffNote(
+        toSnapshots(prevItems),
+        toSnapshots(nextOrderItems),
+        oldTotal,
+        total
+    );
+
+    ord.set('orderItems', nextOrderItems);
+    ord.subtotal = subtotal;
+    ord.total = total;
+    if (!Array.isArray(ord.activity)) ord.activity = [];
+    ord.activity.push({
+        type: 'note',
+        by: actor.name,
+        note: `Edited items: ${note}`,
+        at: new Date(),
+    });
+    await ord.save();
+
+    await notifyStorefront(['orders', 'products', 'sections']).catch(() => {});
+    revalidatePath('/admin/orders');
+    revalidatePath(`/admin/orders/${orderId}`);
+    revalidatePath('/staff/orders');
+    revalidatePath(`/staff/orders/${orderId}`);
+    revalidatePath('/staff');
+
+    return { success: true, subtotal, total, note };
 }
